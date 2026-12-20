@@ -45,31 +45,31 @@ permissions:
 ```
 
 - Используется только встроенный `GITHUB_TOKEN` (`${{ github.token }}`), дополнительных секретов и PAT не требуется. Для `gh` он передаётся как `GH_TOKEN`.
-- `actions/checkout@v4` вызывается с `persist-credentials: true`, поэтому `git push` использует тот же токен.
+- `actions/checkout@v7` вызывается с `persist-credentials: true`, поэтому `git push` использует тот же токен.
 - В настройках репозитория **Settings → Actions → General → Workflow permissions** можно оставить read-only: явный блок `permissions` в workflow выдаёт токену `contents: write` и `issues: write`. Исключение — политики организации/репозитория, которые принудительно ограничивают права `GITHUB_TOKEN`; тогда push/релиз/issue завершатся с `403`.
 - Если ветка защищена (branch protection / ruleset), разрешите `github-actions[bot]` обход правила push или добавьте его в список исключений. Иначе `version.json` не отправится (см. раздел 7).
-- Сторонние actions закреплены по мажорным тегам: `actions/checkout@v4`, `actions/setup-node@v4`, `actions/setup-java@v4`, `android-actions/setup-android@v3`, `actions/upload-artifact@v4`. Для повышения воспроизводимости их можно заменить на закреплённые SHA.
+- Сторонние actions закреплены по актуальным мажорным тегам: `actions/checkout@v7`, `actions/setup-node@v7`, `actions/setup-java@v6`, `actions/upload-artifact@v7`. Для повышения воспроизводимости их можно заменить на закреплённые SHA.
+- Android SDK на `ubuntu-latest` уже предустановлен, поэтому `android-actions/setup-android` не используется (его `v3` падает на современных раннерах на `sdkmanager tools`). Workflow сам находит SDK (`ANDROID_HOME` / `ANDROID_SDK_ROOT` / `/usr/local/lib/android/sdk`) и вызывает `sdkmanager` напрямую.
 - Секреты подписи APK в workflow не используются: предполагается, что патчер и `vendor/` уже содержат всё необходимое для сборки и подписи.
 
 ## 3. Шаги workflow
 
-1. **Checkout repository** — `actions/checkout@v4`, `fetch-depth: 0`, `persist-credentials: true`.
-2. **Ensure workflow runs from a branch** — проверка `GITHUB_REF_TYPE == branch`.
-3. **Установка Node.js 22** — `actions/setup-node@v4`.
-4. **Установка Java 17 (Temurin)** — `actions/setup-java@v4`, `distribution: temurin`.
-5. **Установка Android SDK** — `android-actions/setup-android@v3` с `accept-android-sdk-licenses: true`.
-6. **Установка пакетов Android SDK** — `sdkmanager "platforms;android-35" "build-tools;35.0.0"` (лицензии дополнительно подтверждаются `sdkmanager --licenses`).
-7. **Проверка инструментов** — выводятся и проверяются `ANDROID_HOME`, `ANDROID_SDK_ROOT`, наличие `platforms/android-35`, `build-tools/35.0.0`, `apksigner`; выводятся версии `node`, `java`, `javac`, `apksigner`.
-8. **Проверка новой версии в RuStore** (`id: check`) — запускает:
+1. **Клонирование репозитория** — `actions/checkout@v7`, `fetch-depth: 0`, `persist-credentials: true`.
+2. **Проверка, что запуск из ветки** — проверка `GITHUB_REF_TYPE == branch`.
+3. **Установка Node.js 22** — `actions/setup-node@v7`.
+4. **Установка Java 17 (Temurin)** — `actions/setup-java@v6`, `distribution: temurin`.
+5. **Установка пакетов Android SDK** — поиск предустановленного SDK, `sdkmanager "platforms;android-35" "build-tools;35.0.0"` (лицензии подтверждаются `sdkmanager --licenses`); `ANDROID_HOME` и `ANDROID_SDK_ROOT` прописываются в `GITHUB_ENV`.
+6. **Проверка инструментов** — выводятся и проверяются `ANDROID_HOME`, `ANDROID_SDK_ROOT`, наличие `platforms/android-35`, `build-tools/35.0.0`, `apksigner`; выводятся версии `node`, `java`, `javac`, `apksigner`.
+7. **Проверка новой версии в RuStore** (`id: check`) — запускает:
    ```bash
    node patcher/check-rustore.mjs \
      --config config.json --version-file version.json \
      --download rustore-upstream.apk --github-output [--force]
    ```
    `--force` добавляется только при `force=true`. Вывод дублируется в `ci-logs/check.log`. Патчер должен записать в `GITHUB_OUTPUT`: `changed=true|false`, `version_code`, `version_name`, `version_key`, `download_url`, `file_size`. При неизменной версии патчер завершается с кодом `0` и `changed=false`.
-9. **Проверка результатов check-rustore** — проверяет, что `changed` равен `true` или `false`; при `changed=true` требует числовой `version_code`, непустой `version_name` и непустой скачанный `rustore-upstream.apk`. Защищает от тихой поломки контракта патчера.
-10. **Вычисление метаданных релиза** (`id: meta`, только при `changed=true`) — `scripts/release-meta.mjs` вычисляет `tag`, `title`, `mod_version_name`, `release_url` (см. раздел 4).
-11. **Сборка APK мода** (`changed=true`) — запускает:
+8. **Проверка результатов check-rustore** — проверяет, что `changed` равен `true` или `false`; при `changed=true` требует числовой `version_code`, непустой `version_name` и непустой скачанный `rustore-upstream.apk`. Защищает от тихой поломки контракта патчера.
+9. **Вычисление метаданных релиза** (`id: meta`, только при `changed=true`) — `scripts/release-meta.mjs` вычисляет `tag`, `title`, `mod_version_name`, `release_url` (см. раздел 4).
+10. **Сборка APK мода** (`changed=true`) — запускает:
     ```bash
     node patcher/build.mjs \
       --input rustore-upstream.apk \
@@ -77,17 +77,17 @@ permissions:
       --config config.json --work build-work
     ```
     Вывод дублируется в `ci-logs/build.log`. Ненулевой код возврата патчера останавливает workflow до публикации.
-12. **Проверка APK и генерация SHA256SUMS** (`id: checksums`, `changed=true`) — проверяет существование APK, размер не менее 10 МиБ (`10 * 1024 * 1024` байт), целостность zip (`unzip -tq`), создаёт `dist/SHA256SUMS.txt` в формате `sha256sum` и проверяет его через `sha256sum -c`. Выходы шага: `sha256`, `size`.
-13. **Генерация заметок релиза** (`changed=true`) — `scripts/release-notes.mjs` пишет русскоязычные заметки в `${RUNNER_TEMP}/release-notes.md`.
-14. **Публикация GitHub Release** (`id: publish`, `changed=true`) — через `gh` с `GH_TOKEN`/`GH_REPO`:
+11. **Проверка APK и генерация SHA256SUMS** (`id: checksums`, `changed=true`) — проверяет существование APK, размер не менее 10 МиБ (`10 * 1024 * 1024` байт), целостность zip (`unzip -tq`), создаёт `dist/SHA256SUMS.txt` в формате `sha256sum` и проверяет его через `sha256sum -c`. Выходы шага: `sha256`, `size`.
+12. **Генерация заметок релиза** (`changed=true`) — `scripts/release-notes.mjs` пишет русскоязычные заметки в `${RUNNER_TEMP}/release-notes.md`.
+13. **Публикация GitHub Release** (`id: publish`, `changed=true`) — через `gh` с `GH_TOKEN`/`GH_REPO`:
     - если релиз с тегом уже существует: `gh release upload <tag> <apk> <sums> --clobber`, затем `gh release edit <tag> --title ... --notes-file ... --latest`;
     - если релиза нет: `gh release create <tag> <apk> <sums> --title ... --notes-file ... --target "$GITHUB_SHA" --latest`;
     - затем берёт фактический URL релиза (`gh release view --json url --jq .url`) и пишет его в `GITHUB_OUTPUT` как `release_url`.
-15. **Обновление version.json и push** (`changed=true`) — `scripts/update-version.mjs` обновляет `version.json`, бот `github-actions[bot]` коммитит только этот файл сообщением `chore(release): update version.json for <tag> [skip ci]`, затем выполняет `fetch` + `rebase` + `push` в текущую ветку (до 3 попыток). Если `version.json` не изменился, коммит не создаётся.
-16. **Загрузка логов workflow** (`if: always()`) — `actions/upload-artifact@v4`, артефакт `check-rustore-logs`, путь `ci-logs/`, хранение 14 дней. Загружается и при успехе, и при сбое.
-17. **Создание issue при сбое** (`if: failure()`) — `bash scripts/report-failure.sh`: создаёт или обновляет issue с меткой `autopatch-failure` (см. раздел 7).
+14. **Обновление version.json и push** (`changed=true`) — `scripts/update-version.mjs` обновляет `version.json`, бот `github-actions[bot]` коммитит только этот файл сообщением `chore(release): update version.json for <tag> [skip ci]`, затем выполняет `fetch` + `rebase` + `push` в текущую ветку (до 3 попыток). Если `version.json` не изменился, коммит не создаётся.
+15. **Загрузка логов workflow** (`if: always()`) — `actions/upload-artifact@v7`, артефакт `check-rustore-logs`, путь `ci-logs/`, хранение 14 дней. Загружается и при успехе, и при сбое.
+16. **Создание issue при сбое** (`if: failure()`) — `bash scripts/report-failure.sh`: создаёт или обновляет issue с меткой `autopatch-failure` (см. раздел 7).
 
-Если `changed=false`, шаги 10–15 пропускаются, workflow завершается успешно, артефакт с логами всё равно загружается.
+Если `changed=false`, шаги 9–14 пропускаются, workflow завершается успешно, артефакт с логами всё равно загружается.
 
 ## 4. Тег, заголовок релиза, ассеты и `version.json`
 

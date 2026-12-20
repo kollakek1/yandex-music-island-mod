@@ -36,7 +36,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - name: Клонирование репозитория
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: true
@@ -51,33 +51,47 @@ jobs:
           fi
 
       - name: Установка Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
 
       - name: Установка Java 17 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Установка Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          accept-android-sdk-licenses: true
 
       - name: Установка пакетов Android SDK
         shell: bash
         run: |
           set -euo pipefail
-          export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
-          if [[ -z "$ANDROID_HOME" ]]; then
-            echo "::error::setup-android не задал ANDROID_HOME/ANDROID_SDK_ROOT."
+          # На ubuntu-latest Android SDK уже предустановлен; android-actions/setup-android@v3
+          # падает на современных раннерах (sdkmanager tools -> Failed to find package 'tools'),
+          # поэтому определяем SDK и вызываем sdkmanager напрямую.
+          sdk=""
+          for d in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" /usr/local/lib/android/sdk "$HOME/Android/Sdk"; do
+            if [[ -n "$d" && -d "$d" ]]; then sdk="$d"; break; fi
+          done
+          if [[ -z "$sdk" ]]; then
+            echo "::error::Android SDK не найден (ANDROID_HOME/ANDROID_SDK_ROOT и стандартные пути пусты)."
             exit 1
           fi
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          export ANDROID_HOME="$sdk"
+          export ANDROID_SDK_ROOT="$sdk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          shopt -s nullglob
+          candidates=("$sdk"/cmdline-tools/latest/bin/sdkmanager "$sdk"/cmdline-tools/*/bin/sdkmanager "$sdk"/tools/bin/sdkmanager)
+          shopt -u nullglob
+          if [[ ${#candidates[@]} -eq 0 ]]; then
+            echo "::error::sdkmanager не найден в $sdk/cmdline-tools."
+            exit 1
+          fi
+          sdkmanager="${candidates[0]}"
+          echo "SDK: $sdk"
+          echo "sdkmanager: $sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$sdkmanager" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Проверка инструментов
         shell: bash
@@ -363,7 +377,7 @@ jobs:
 
       - name: Загрузка логов workflow
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: check-rustore-logs
           path: ci-logs/
