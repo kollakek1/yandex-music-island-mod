@@ -34,6 +34,10 @@ jobs:
     name: Проверка RuStore, сборка и релиз
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    env:
+      # Корневой сертификат «Russian Trusted Root CA» (Минцифры России), которому доверяет
+      # static-m.rustore.ru; в стандартном хранилище ubuntu-latest его нет.
+      NODE_EXTRA_CA_CERTS: ${{ github.workspace }}/vendor/certs/russian_trusted_root_ca.pem
     steps:
       - name: Клонирование репозитория
         uses: actions/checkout@v7

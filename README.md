@@ -75,6 +75,9 @@ smali-патчи, собирает `classes.dex`/`classes2.dex`/`classes3.dex`/`
 ### Проверка обновлений и сборка вручную
 
 ```powershell
+# Доверяем публичному корневому сертификату RuStore (Russian Trusted Root CA)
+$env:NODE_EXTRA_CA_CERTS = "vendor/certs/russian_trusted_root_ca.pem"
+
 # Проверить, вышла ли новая версия в RuStore (JSON в stdout; при --github-output пишет outputs)
 node patcher/check-rustore.mjs --config config.json --version-file version.json
 

@@ -72,9 +72,22 @@ RuStore выпускал `#177gpr` (split APK) и `#177rur` (universal APK) с �
    размер `.zip` (40 367 300) отличается от размера APK (47 203 613 для `#177rur`).
 6. Несколько URL → ошибка «split delivery is not supported».
 
-TLS по умолчанию проверяется. Для локальной Windows-машины с проблемой сертификата
-`static-m.rustore.ru` можно разово задать `RUSTORE_TLS_INSECURE=1` (или
-`NODE_TLS_REJECT_UNAUTHORIZED=0`) — только для этого процесса, **не в CI**.
+TLS по умолчанию проверяется. `static-m.rustore.ru` использует цепочку «Russian Trusted Root CA →
+Russian Trusted Sub CA → rustore.ru»; корневого сертификата нет в стандартном хранилище Node.js
+на Linux, поэтому в репозитории лежит публичный корневой сертификат
+`vendor/certs/russian_trusted_root_ca.pem` (SHA-256 `936a43fe…fc6504`). Подключите его через
+`NODE_EXTRA_CA_CERTS`:
+
+```powershell
+$env:NODE_EXTRA_CA_CERTS = "vendor/certs/russian_trusted_root_ca.pem"   # PowerShell
+```
+
+```bash
+export NODE_EXTRA_CA_CERTS=vendor/certs/russian_trusted_root_ca.pem      # bash
+```
+
+В GitHub Actions эта переменная задана на уровне job. `RUSTORE_TLS_INSECURE=1` / 
+`NODE_TLS_REJECT_UNAUTHORIZED=0` — только крайняя мера для локальной диагностики, **не в CI**.
 
 ## `build.mjs`
 

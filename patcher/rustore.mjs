@@ -11,9 +11,9 @@
 //      twin URL (same basename, ".zip" -> ".apk") is the raw universal APK and has a different
 //      size than the ".zip" entry.
 //
-// TLS: secure by default. For local Windows runs where static-m.rustore.ru fails local CA
-// verification, pass { insecureTls: true } (or set RUSTORE_TLS_INSECURE=1 /
-// NODE_TLS_REJECT_UNAUTHORIZED=0 for the CLIs).
+// TLS: secure by default. static-m.rustore.ru chains to Russian Trusted Root CA, so set
+// NODE_EXTRA_CA_CERTS=vendor/certs/russian_trusted_root_ca.pem (workflow does this automatically).
+// For local diagnostics only, { insecureTls: true } / RUSTORE_TLS_INSECURE=1 is still supported.
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -129,7 +129,7 @@ export function httpRequest(url, opts = {}) {
     req.setTimeout(timeoutMs, () => req.destroy(new Error(`Request timed out after ${timeoutMs} ms: ${method} ${url}`)));
     req.on('error', (err) => {
       const hint = !insecureTls && /certificate|self.signed|unable to (get|verify)/i.test(String(err && err.message))
-        ? ' (local TLS trust problem? set RUSTORE_TLS_INSECURE=1 for a local run; keep TLS verification on in CI)'
+        ? ' (TLS trust problem for RuStore CDN? set NODE_EXTRA_CA_CERTS=vendor/certs/russian_trusted_root_ca.pem; keep TLS verification on in CI)'
         : '';
       reject(new Error(`${method} ${url} failed: ${err && err.message ? err.message : err}${hint}`));
     });
@@ -287,7 +287,7 @@ function openGetStream(url, { headers = {}, insecureTls = false, timeoutMs = 120
     req.setTimeout(timeoutMs, () => req.destroy(new Error(`Download timed out after ${timeoutMs} ms: ${url}`)));
     req.on('error', (err) => {
       const hint = !insecureTls && /certificate|self.signed|unable to (get|verify)/i.test(String(err && err.message))
-        ? ' (local TLS trust problem? set RUSTORE_TLS_INSECURE=1 for a local run; keep TLS verification on in CI)'
+        ? ' (TLS trust problem for RuStore CDN? set NODE_EXTRA_CA_CERTS=vendor/certs/russian_trusted_root_ca.pem; keep TLS verification on in CI)'
         : '';
       reject(new Error(`Download error for ${url}: ${err && err.message ? err.message : err}${hint}`));
     });

@@ -187,13 +187,14 @@ javac -version
 
 ```bash
 export GITHUB_OUTPUT="$(mktemp)"
+export NODE_EXTRA_CA_CERTS="$PWD/vendor/certs/russian_trusted_root_ca.pem"
 node patcher/check-rustore.mjs \
   --config config.json --version-file version.json \
   --download rustore-upstream.apk --github-output
 cat "$GITHUB_OUTPUT"
 ```
 
-Для принудительной пересборки добавьте `--force`. Для отладки TLS-прокси патчер может поддерживать `RUSTORE_TLS_INSECURE=1` (в CI по умолчанию не задаётся).
+Для принудительной пересборки добавьте `--force`. Для `static-m.rustore.ru` используется корневой сертификат «Russian Trusted Root CA» из `vendor/certs/russian_trusted_root_ca.pem`; в workflow он подключается через `NODE_EXTRA_CA_CERTS`, локально его нужно задать так же (см. 5.1 и `docs/PATCHER.md`).
 
 ### 5.2. Сборка и контрольные суммы
 
@@ -305,9 +306,9 @@ bash -n scripts/report-failure.sh
 
 | Симптом | Вероятная причина | Что делать |
 | --- | --- | --- |
-| Шаг `Проверка RuStore и релиз` упал, `changed` пуст или невалиден | RuStore изменил API/разметку, сеть/TLS/rate limit, изменился контракт `check-rustore.mjs`. | Смотрите `ci-logs/check.log`; воспроизведите локально (5.1). Если сломался патчер — исправьте и запустите workflow (при необходимости `force=true`). `RUSTORE_TLS_INSECURE=1` — только для временной диагностики TLS-прокси, не коммитьте его в workflow. |
+| Шаг `Проверка RuStore и релиз` упал, `changed` пуст или невалиден | RuStore изменил API/разметку, сеть/TLS/rate limit, изменился контракт `check-rustore.mjs`. | Смотрите `ci-logs/check.log`; воспроизведите локально (5.1). Если сломался патчер — исправьте и запустите workflow (при необходимости `force=true`). Проверьте, что в job задан `NODE_EXTRA_CA_CERTS` с `vendor/certs/russian_trusted_root_ca.pem` (без него Node не доверяет цепочке `Russian Trusted Root CA → Russian Trusted Sub CA`). `RUSTORE_TLS_INSECURE=1` — только крайняя мера для локальной диагностики, не коммитьте его в workflow. |
 | `Проверка результатов check-rustore`: `changed` пуст, `version_code` не число, `version_name` пуст, нет `rustore-upstream.apk` | Патчер не записал обязательные строки в `GITHUB_OUTPUT` или не скачал APK при `changed=true`. | Сверьте вывод `check-rustore.mjs` с контрактом в разделе 3; исправьте патчер. |
-| Ошибка на `Setup Android SDK` / `Install Android SDK packages` / `Verify toolchain` | Недоступен Android SDK репозиторий, не принята лицензия, нет пакета `platforms;android-35` или `build-tools;35.0.0`, сломался `apksigner`. | Перезапустите run (транзиентная сеть). Если повторяется — проверьте лог `sdkmanager`, при необходимости обновите версии пакетов в workflow. |
+| Ошибка на `Установка пакетов Android SDK` / `Проверка инструментов` | Недоступен Android SDK репозиторий, не принята лицензия, нет пакета `platforms;android-35` или `build-tools;35.0.0`, сломался `apksigner`. | Перезапустите run (транзиентная сеть). Если повторяется — проверьте лог `sdkmanager`, при необходимости обновите версии пакетов в workflow. |
 | Ошибка на `Сборка APK мода` | Новый upstream сломал smali-патчи, упал декомпилятор/сборщик, нет `vendor/`-зависимостей или ключа подписи, не хватило памяти/времени. | Смотрите `ci-logs/build.log` и артефакт; воспроизведите локально (5.2) с `--keep-work` и изучите `build-work`. Исправьте патчер/патчи и запустите `force=true` (если версия уже определена) или дождитесь следующей проверки. Старый релиз и `version.json` при этом не меняются. |
 | Ошибка на `Проверка APK и генерация SHA256SUMS` | APK отсутствует, меньше 10 МиБ, повреждён zip или `build.mjs` вернул 0 без результата. | Проверьте `ci-logs/build.log`, путь и имя файла (`dist/YandexMusic-Island-apple-universal.apk`). Порог 10 МиБ задан в workflow (`min_size`) — меняйте только осознанно. |
 | `Публикация GitHub Release`: `403` / `Resource not accessible by integration` | У `GITHUB_TOKEN` нет `contents: write` (политика организации/репозитория), либо релиз/тег защищены. | Проверьте Settings → Actions → General → Workflow permissions и политики организации; не убирайте `contents: write` из workflow. |

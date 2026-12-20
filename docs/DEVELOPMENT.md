@@ -3,6 +3,9 @@
 ## Локальная сборка
 
 ```powershell
+# 0. Доверяем корневому сертификату RuStore (Russian Trusted Root CA)
+$env:NODE_EXTRA_CA_CERTS = "vendor\certs\russian_trusted_root_ca.pem"
+
 # 1. Проверить, что сейчас в RuStore
 node patcher/check-rustore.mjs --config config.json --version-file version.json
 
