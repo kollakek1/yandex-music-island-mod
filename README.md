@@ -93,7 +93,7 @@ node patcher/build.mjs --input rustore-upstream.apk --output dist/YandexMusic-Is
 ### Автоматические релизы
 
 GitHub Actions workflow [`.github/workflows/check-rustore.yml`](.github/workflows/check-rustore.yml)
-запускается **каждые 8 часов** (`cron: '0 */8 * * *'`, UTC: 00:00, 08:00, 16:00) и вручную
+запускается **каждые 24 часа** (`cron: '0 0 * * *'`, ежедневно в 00:00 UTC / 03:00 МСК) и вручную
 (`workflow_dispatch`):
 
 1. Запрашивает метаданные и ссылку на скачивание у RuStore API (`backapi.rustore.ru`).
@@ -138,7 +138,7 @@ GitHub Actions workflow [`.github/workflows/check-rustore.yml`](.github/workflow
 ## Структура репозитория
 
 ```
-.github/workflows/check-rustore.yml   CI: проверка RuStore каждые 8 часов + релиз
+.github/workflows/check-rustore.yml   CI: проверка RuStore каждые 24 часа + релиз
 .github/ISSUE_TEMPLATE/               формы обращений на русском
 patcher/                              Node.js автопатчер: RuStore API, smali-патчи, сборка
 scripts/                              release-meta, release-notes, update-version, report-failure

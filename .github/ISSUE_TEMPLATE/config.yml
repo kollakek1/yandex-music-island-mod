@@ -5,7 +5,7 @@ contact_links:
     about: Скачайте последнюю сборку мода и проверьте список изменений
   - name: Как устроен автопатчер и CI
     url: https://github.com/kollakek1/yandex-music-island-mod/blob/main/docs/CI.md
-    about: Проверка RuStore каждые 8 часов, сборка и публикация релизов
+    about: Проверка RuStore каждые 24 часа, сборка и публикация релизов
   - name: Разработка и обновление патчей
     url: https://github.com/kollakek1/yandex-music-island-mod/blob/main/docs/DEVELOPMENT.md
     about: Локальная сборка и что делать, если upstream обновился

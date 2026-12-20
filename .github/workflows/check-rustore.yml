@@ -1,11 +1,11 @@
 name: Проверка RuStore и релиз
 
-# Проверяет RuStore каждые 8 часов (cron в UTC), собирает OriginOS Island mod
+# Проверяет RuStore каждые 24 часа (cron в UTC), собирает OriginOS Island mod
 # при изменении upstream-версии и публикует GitHub Release.
 # Push-триггера нет: коммит бота с version.json не должен запускать workflow.
 on:
   schedule:
-    - cron: '0 */8 * * *'
+    - cron: '0 0 * * *'
   workflow_dispatch:
     inputs:
       force:
