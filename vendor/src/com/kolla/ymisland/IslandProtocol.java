@@ -24,6 +24,17 @@ public final class IslandProtocol {
     public static final String EXTRA_LYRIC_KEY = "vivomusicmix.extra.key.lyric";
     public static final String EXTRA_MEDIA_ID_KEY = "vivomusicmix.extra.key.meidia_id";
 
+    /**
+     * Повтор/цикл OriginPlayer (CooperateController): значение читается из MediaMetadata.extras
+     * (int) и приходит обратно кастомным действием с тем же ключом.
+     * 1 = повтор списка (Repeat all), 2 = повтор трека (Repeat one), 3 = Shuffle (в моде — repeat off).
+     */
+    public static final String KEY_LOOP_MODE = "vivomusicmix.media.metadata.LOOP_MODE";
+    public static final String ACTION_PLAY_MODE = "vivomusicmix.media.action.PLAY_MODE";
+    public static final int LOOP_MODE_ALL = 1;
+    public static final int LOOP_MODE_ONE = 2;
+    public static final int LOOP_MODE_OFF = 3;
+
     /** Служебные extras Яндекса в MediaMetadata. */
     public static final String YM_DURATION = "com.yandex.music.media.metadata.duration";
     public static final String YM_LIKE_STATE = "com.yandex.music.media.metadata.like_state";

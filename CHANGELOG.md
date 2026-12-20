@@ -7,6 +7,12 @@
 
 ### Исправлено
 
+- Кнопка повтора (repeat) в OriginPlayer (`com.vivo.musicwidgetmix`): `IslandPatch` публикует
+  `vivomusicmix.media.metadata.LOOP_MODE` в `MediaMetadata.extras` и обрабатывает кастомное
+  действие `vivomusicmix.media.action.PLAY_MODE` (1 = Repeat all → `REPEAT_MODE_ALL`,
+  2 = Repeat one → `REPEAT_MODE_ONE`, 3 = Shuffle → `REPEAT_MODE_OFF`), вызывая
+  `SessionPlayerAdapter.setRepeatMode`; `t2n.n` перехватывает действие до фильтра session-команд,
+  `zom` всегда объявляет `COMMAND_SET_REPEAT_MODE`, а `ixm.<init>` кладёт `LOOP_MODE` в метаданные.
 - Переключение треков в списках OriginPlayer (`Playlist`, `Favorites list`, плейлисты) теперь
   выполняется нативно через внутренний playback control Яндекс Музыки, а не через deeplink
   `UrlActivity`: для текущей очереди — seek по индексу + play, для «Мне нравится»/плейлистов —

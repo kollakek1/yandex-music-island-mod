@@ -196,6 +196,105 @@ function patchCore(root, log) {
     }
   }
 
+  // ---- 4. smali/zom.smali: always advertise COMMAND_SET_REPEAT_MODE (15) in availablePlayerCommands
+  // RuStore/Yandex hides repeat for non-local queues (e.g. Ynison/wave/playlist queues), so OriginPlayer
+  // repeat button does nothing. Force command 15 to stay enabled in yom.e.
+  {
+    const zomPath = path.join(root, 'smali', 'zom.smali');
+    if (!fs.existsSync(zomPath)) throw new PatchError(`Required smali file not found: ${zomPath}`);
+    const { lines, nl } = splitTextLines(readUtf8(zomPath));
+    const marker = '# island: always allow COMMAND_SET_REPEAT_MODE';
+    let already = false;
+    for (const l of lines) {
+      if (l.includes(marker)) { already = true; break; }
+    }
+    if (already) {
+      log('zom.smali: already patched');
+    } else {
+      let idx = -1;
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i].trim() === 'xor-int/lit8 v9, v26, 0x1') {
+          const windowText = lines.slice(Math.max(0, i - 10), i + 8).join('\n');
+          if (windowText.includes('const/16 v7, 0xf') && windowText.includes('Lbjh;->O(IZ)V')) {
+            idx = i;
+            break;
+          }
+        }
+      }
+      if (idx < 0) {
+        throw new PatchError('zom.smali: anchor for COMMAND_SET_REPEAT_MODE (xor-int/lit8 v9, v26, 0x1 near const/16 v7, 0xf / Lbjh;->O(IZ)V) not found');
+      }
+      lines.splice(idx, 1, '    ' + marker, '    const/4 v9, 0x0');
+      saveTextLines(zomPath, lines, nl);
+      log('zom.smali: PATCHED (COMMAND_SET_REPEAT_MODE 15 always available)');
+      changedCount++;
+    }
+  }
+
+  // ---- 5. smali_classes2/t2n.smali: intercept OriginPlayer PLAY_MODE custom action in legacy stub
+  // OriginPlayer (CooperateController.N) sends sendCustomAction("vivomusicmix.media.action.PLAY_MODE",
+  // {vivomusicmix.media.metadata.LOOP_MODE=1|2|3}) via MediaControllerCompat, which lands in t2n.n(String, Bundle).
+  // Media3 drops unknown custom actions at the session-command availability gate (r45.I), so handle it here.
+  {
+    const t2nPath = path.join(root, 'smali_classes2', 't2n.smali');
+    if (!fs.existsSync(t2nPath)) throw new PatchError(`Required smali file not found: ${t2nPath}`);
+    const { lines, nl } = splitTextLines(readUtf8(t2nPath));
+    const marker = '# island: intercept vivo PLAY_MODE custom action';
+    let already = false;
+    for (const l of lines) {
+      if (l.includes(marker)) { already = true; break; }
+    }
+    if (already) {
+      log('t2n.smali: already patched');
+    } else {
+      let methodStart = -1;
+      for (let i = 0; i < lines.length; i++) {
+        if (/^\.method\s+public\s+final\s+n\(Ljava\/lang\/String;Landroid\/os\/Bundle;\)V$/.test(lines[i].trim())) {
+          methodStart = i;
+          break;
+        }
+      }
+      if (methodStart < 0) throw new PatchError('t2n.smali: method n(String, Bundle) not found');
+      let methodEnd = -1;
+      for (let i = methodStart + 1; i < lines.length; i++) {
+        if (lines[i].trim() === '.end method') { methodEnd = i; break; }
+      }
+      if (methodEnd < 0) throw new PatchError('t2n.smali: .end method for n(String, Bundle) not found');
+      let localsIdx = -1;
+      for (let i = methodStart + 1; i < methodEnd; i++) {
+        const t = lines[i].trim();
+        if (t === '.locals 2') { localsIdx = i; break; }
+        if (/^\.locals\s+\d+$/.test(t) || /^\.registers\s+\d+$/.test(t)) {
+          throw new PatchError(`t2n.smali: unexpected '${t}' in n(String, Bundle); refusing to patch blindly`);
+        }
+        if (t !== '' && !t.startsWith('.') && !t.startsWith('#')) {
+          throw new PatchError('t2n.smali: instructions before .locals in n(String, Bundle); refusing to patch blindly');
+        }
+      }
+      if (localsIdx < 0) throw new PatchError('t2n.smali: .locals 2 not found in n(String, Bundle)');
+      const label = ':island_vivo_custom_orig';
+      for (const l of lines) {
+        if (l.trim() === label) throw new PatchError(`t2n.smali: label ${label} already exists`);
+      }
+      const inject = [
+        '    ' + marker,
+        '    invoke-static {p1, p2}, Lcom/kolla/ymisland/IslandPatch;->onVivoCustomAction(Ljava/lang/String;Landroid/os/Bundle;)Z',
+        '',
+        '    move-result v0',
+        '',
+        '    if-eqz v0, ' + label,
+        '',
+        '    return-void',
+        '',
+        '    ' + label,
+      ];
+      lines.splice(localsIdx + 1, 0, ...inject);
+      saveTextLines(t2nPath, lines, nl);
+      log('t2n.smali: PATCHED (vivo PLAY_MODE custom action interceptor inserted into n(String, Bundle))');
+      changedCount++;
+    }
+  }
+
   return { changed: changedCount, relocatedDir: relocDir };
 }
 

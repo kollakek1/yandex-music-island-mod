@@ -43,6 +43,12 @@ public final class IslandPatch {
 
     private static final String KEY_SUPPORT_EVENT = IslandProtocol.KEY_SUPPORT_EVENT;
     private static final long SUPPORT_EVENT_ALL = IslandProtocol.SUPPORT_EVENT_ALL;
+    private static final String KEY_LOOP_MODE = IslandProtocol.KEY_LOOP_MODE;
+
+    // Player.REPEAT_MODE_* (Media3): OFF=0, ONE=1, ALL=2.
+    private static final int REPEAT_MODE_OFF = 0;
+    private static final int REPEAT_MODE_ONE = 1;
+    private static final int REPEAT_MODE_ALL = 2;
     private static final String[] TRACK_ID_EXTRA_KEYS = {
             "originalTrackId",
             "com.yandex.music.media.metadata.track_id",
@@ -125,18 +131,21 @@ public final class IslandPatch {
             }
 
             Bundle old = (H instanceof Bundle) ? (Bundle) H : null;
+            int loopMode = currentVivoLoopMode;
             if (old != null) {
                 try {
-                    if (old.containsKey(KEY_SUPPORT_EVENT)) {
-                        Object v = old.get(KEY_SUPPORT_EVENT);
-                        if (v instanceof Long && ((Long) v).longValue() == SUPPORT_EVENT_ALL) {
-                            return; // уже проставлено — не копируем Bundle повторно
-                        }
+                    Object sv = old.get(KEY_SUPPORT_EVENT);
+                    Object lv = old.get(KEY_LOOP_MODE);
+                    if (sv instanceof Long && ((Long) sv).longValue() == SUPPORT_EVENT_ALL
+                            && lv instanceof Integer && ((Integer) lv).intValue() == loopMode) {
+                        return; // уже проставлено — не копируем Bundle повторно
                     }
                 } catch (Throwable ignored) {}
             }
             Bundle nb = old != null ? new Bundle(old) : new Bundle();
             nb.putLong(KEY_SUPPORT_EVENT, SUPPORT_EVENT_ALL);
+            // OriginPlayer (CooperateController) читает режим повтора только из MediaMetadata.extras.
+            nb.putInt(KEY_LOOP_MODE, loopMode);
             f.H.set(hxm, nb);
         } catch (Throwable t) {
             logErrorThrottled("onBuildMetadata", t);
@@ -158,8 +167,13 @@ public final class IslandPatch {
         final Field exmL;   // androidx.media3.session.j.l -> Handler (Media3Looper)
         final Method twmF;  // twm.f() -> xls (lns)
         final Method twmN;  // twm.n(Bundle) -> setSessionExtras
+        final Field exmH;   // androidx.media3.session.j.h -> t2n (MediaSessionLegacyStub)
+        final Field t2nJ;   // t2n.j -> r2n (мост метаданных legacy-сессии)
+        final Field r2nA;   // r2n.a -> последний отправленный ixm (сбрасываем, чтобы форсировать отправку)
+        final Method r2nE;  // r2n.E() -> перечитать метаданные и вызвать MediaSession.setMetadata
 
-        private Refs(Class<?> twmClass, boolean ok, Field twmA, Field exmF, Field exmL, Method twmF, Method twmN) {
+        private Refs(Class<?> twmClass, boolean ok, Field twmA, Field exmF, Field exmL, Method twmF, Method twmN,
+                     Field exmH, Field t2nJ, Field r2nA, Method r2nE) {
             this.twmClass = twmClass;
             this.ok = ok;
             this.twmA = twmA;
@@ -167,6 +181,10 @@ public final class IslandPatch {
             this.exmL = exmL;
             this.twmF = twmF;
             this.twmN = twmN;
+            this.exmH = exmH;
+            this.t2nJ = t2nJ;
+            this.r2nA = r2nA;
+            this.r2nE = r2nE;
         }
 
         static Refs resolve(Class<?> twmClass) {
@@ -175,6 +193,10 @@ public final class IslandPatch {
                 ClassLoader cl = twmClass.getClassLoader();
                 Field exmF = null;
                 Field exmL = null;
+                Field exmH = null;
+                Field t2nJ = null;
+                Field r2nA = null;
+                Method r2nE = null;
 
                 Class<?> exmClass = null;
                 try {
@@ -183,6 +205,14 @@ public final class IslandPatch {
                 if (exmClass != null) {
                     try { exmF = findField(exmClass, "f"); } catch (Throwable ignored) {}
                     try { exmL = findField(exmClass, "l"); } catch (Throwable ignored) {}
+                    try {
+                        exmH = findField(exmClass, "h");
+                        t2nJ = findField(exmH.getType(), "j");
+                        Class<?> r2nClass = t2nJ.getType();
+                        r2nA = findField(r2nClass, "a");
+                        r2nE = r2nClass.getMethod("E");
+                        try { r2nE.setAccessible(true); } catch (Throwable ignored) {}
+                    } catch (Throwable ignored) {}
                 }
                 if (exmF == null || exmL == null) {
                     try {
@@ -196,10 +226,10 @@ public final class IslandPatch {
                 Method n = twmClass.getMethod("n", Bundle.class);
                 try { f.setAccessible(true); } catch (Throwable ignored) {}
                 try { n.setAccessible(true); } catch (Throwable ignored) {}
-                return new Refs(twmClass, true, twmA, exmF, exmL, f, n);
+                return new Refs(twmClass, true, twmA, exmF, exmL, f, n, exmH, t2nJ, r2nA, r2nE);
             } catch (Throwable t) {
                 Log.w(TAG, "session refs not resolved: " + describe(t));
-                return new Refs(twmClass, false, null, null, null, null, null);
+                return new Refs(twmClass, false, null, null, null, null, null, null, null, null, null);
             }
         }
     }
@@ -258,8 +288,15 @@ public final class IslandPatch {
     private static volatile Refs refs;
     private static volatile Context appContext;
     private static volatile Method playerL0Method;
+    private static volatile Method playerFMethod;  // xls.f() -> getRepeatMode()
+    private static volatile Method playerW0Method; // xls.w0(int) -> setRepeatMode(int)
     private static volatile ItemFields itemFields;
     private static volatile MetaFields metaFields;
+
+    /** Текущий режим петли в терминах OriginPlayer (1=all, 2=one, 3=off/shuffle). */
+    private static volatile int currentVivoLoopMode = IslandProtocol.LOOP_MODE_OFF;
+    /** Последний режим, про который OriginPlayer уже уведомлён (только session looper). */
+    private static int lastReportedLoopMode = -1;
 
     private static Thread tickerThread;
     private static volatile boolean tickerRunning;
@@ -374,6 +411,13 @@ public final class IslandPatch {
         Refs r = ensureRefs(twm);
         if (r == null || !r.ok) return;
 
+        // Синхронизация режима повтора с OriginPlayer (MediaMetadata.extras -> LOOP_MODE).
+        try {
+            syncLoopMode();
+        } catch (Throwable t) {
+            logErrorThrottled("syncLoopMode", unwrap(t));
+        }
+
         String mediaId = "";
         String title = "";
         String artist = "";
@@ -477,6 +521,231 @@ public final class IslandPatch {
         if (sendEmptyFor != null) sendLrc(sendEmptyFor, "");
         if (sendCached != null) sendLrc(sendEmptyFor, sendCached);
         if (sendResend != null) sendLrc(mediaId, sendResend);
+    }
+
+    // ====================================================================== repeat / loop mode (OriginPlayer)
+
+    private static int repeatToVivoLoopMode(int repeatMode) {
+        if (repeatMode == REPEAT_MODE_ALL) return IslandProtocol.LOOP_MODE_ALL;
+        if (repeatMode == REPEAT_MODE_ONE) return IslandProtocol.LOOP_MODE_ONE;
+        return IslandProtocol.LOOP_MODE_OFF;
+    }
+
+    private static Method getPlayerFMethod(Object player) {
+        Method f = playerFMethod;
+        if (f != null && f.getDeclaringClass().isInstance(player)) return f;
+        try {
+            f = player.getClass().getMethod("f");
+            try { f.setAccessible(true); } catch (Throwable ignored) {}
+            playerFMethod = f;
+            return f;
+        } catch (Throwable t) {
+            logErrorThrottled("resolve f()", t);
+            return null;
+        }
+    }
+
+    private static Method getPlayerW0Method(Object player) {
+        Method w0 = playerW0Method;
+        if (w0 != null && w0.getDeclaringClass().isInstance(player)) return w0;
+        try {
+            w0 = player.getClass().getMethod("w0", int.class);
+            try { w0.setAccessible(true); } catch (Throwable ignored) {}
+            playerW0Method = w0;
+            return w0;
+        } catch (Throwable t) {
+            logErrorThrottled("resolve w0(int)", t);
+            return null;
+        }
+    }
+
+    /**
+     * Вызывается из t2n.n(String, Bundle) — обработчика кастомных действий legacy MediaSession.
+     * OriginPlayer (com.vivo.musicwidgetmix, CooperateController.N) шлёт
+     * action="vivomusicmix.media.action.PLAY_MODE" с int extra "vivomusicmix.media.metadata.LOOP_MODE"
+     * (1=Repeat all, 2=Repeat one, 3=Shuffle). Возвращает true, если действие обработано.
+     */
+    public static boolean onVivoCustomAction(String action, Bundle extras) {
+        try {
+            if (!IslandProtocol.ACTION_PLAY_MODE.equals(action)) return false;
+            int vivoMode = 0;
+            if (extras != null) {
+                try { vivoMode = extras.getInt(KEY_LOOP_MODE, 0); } catch (Throwable ignored) {}
+            }
+            final int repeatMode;
+            if (vivoMode == IslandProtocol.LOOP_MODE_ALL) {
+                repeatMode = REPEAT_MODE_ALL;
+            } else if (vivoMode == IslandProtocol.LOOP_MODE_ONE) {
+                repeatMode = REPEAT_MODE_ONE;
+            } else if (vivoMode == IslandProtocol.LOOP_MODE_OFF) {
+                repeatMode = REPEAT_MODE_OFF;
+            } else {
+                Log.w(TAG, "vivo PLAY_MODE: unknown loopMode=" + vivoMode);
+                return true;
+            }
+            Log.i(TAG, "vivo PLAY_MODE loopMode=" + vivoMode + " -> setRepeatMode(" + repeatMode + ")");
+            boolean posted = runOnSessionLooper(new Runnable() {
+                @Override
+                public void run() {
+                    applyRepeatModeOnLooper(repeatMode);
+                }
+            });
+            if (!posted) Log.w(TAG, "vivo PLAY_MODE: failed to run on session looper");
+            return true;
+        } catch (Throwable t) {
+            logErrorThrottled("onVivoCustomAction", t);
+            return false;
+        }
+    }
+
+    private static void applyRepeatModeOnLooper(final int repeatMode) {
+        try {
+            Object twm = getSessionWrapper();
+            if (twm == null) {
+                Log.w(TAG, "applyRepeatMode: no session");
+                return;
+            }
+            Refs r = ensureRefs(twm);
+            if (r == null || !r.ok) return;
+            Object player = r.twmF.invoke(twm);
+            if (player == null) {
+                Log.w(TAG, "applyRepeatMode: no player");
+                return;
+            }
+            Method w0 = getPlayerW0Method(player);
+            if (w0 == null) {
+                Log.w(TAG, "applyRepeatMode: w0(int) not found");
+                return;
+            }
+            w0.invoke(player, repeatMode);
+            Log.i(TAG, "setRepeatMode(" + repeatMode + ") invoked on SessionPlayerAdapter");
+            // Состояние Яндекса обновляется асинхронно (Ynison); несколько отложенных проверок,
+            // чтобы быстрее отправить OriginPlayer свежий LOOP_MODE.
+            Handler h = getSessionHandler(twm, r);
+            if (h == null) return;
+            final Runnable sync = new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        syncLoopMode();
+                    } catch (Throwable t) {
+                        logErrorThrottled("syncLoopMode.delayed", unwrap(t));
+                    }
+                }
+            };
+            h.postDelayed(sync, 150L);
+            h.postDelayed(sync, 500L);
+            h.postDelayed(sync, 1200L);
+        } catch (Throwable t) {
+            logErrorThrottled("applyRepeatMode", unwrap(t));
+        }
+    }
+
+    /**
+     * Читает фактический repeat mode плеера (xls.f()), обновляет MediaMetadata.extras текущего
+     * MediaItem (ixm.I -> KEY_LOOP_MODE) и при изменении форсирует переотправку метаданных в
+     * legacy MediaSession (r2n.E -> MediaSession.setMetadata -> onMetadataChanged у OriginPlayer).
+     * Выполняется на session looper.
+     */
+    private static void syncLoopMode() {
+        Object twm = getSessionWrapper();
+        if (twm == null) return;
+        Refs r = ensureRefs(twm);
+        if (r == null || !r.ok) return;
+        Object player;
+        try {
+            player = r.twmF.invoke(twm);
+        } catch (Throwable t) {
+            logErrorThrottled("syncLoopMode.player", unwrap(t));
+            return;
+        }
+        if (player == null) return;
+        Method fm = getPlayerFMethod(player);
+        if (fm == null) return;
+        int repeatMode;
+        try {
+            Object v = fm.invoke(player);
+            repeatMode = v instanceof Integer ? ((Integer) v).intValue() : REPEAT_MODE_OFF;
+        } catch (Throwable t) {
+            logErrorThrottled("syncLoopMode.repeat", unwrap(t));
+            return;
+        }
+        int vivoMode = repeatToVivoLoopMode(repeatMode);
+        currentVivoLoopMode = vivoMode;
+
+        Object meta = null;
+        try {
+            Method l0 = getPlayerL0Method(player);
+            if (l0 != null) {
+                Object item = l0.invoke(player);
+                if (item != null) {
+                    ItemFields zf = itemFields;
+                    if (zf == null || zf.type != item.getClass()) {
+                        zf = ItemFields.resolve(item.getClass());
+                        itemFields = zf;
+                    }
+                    if (zf.ok) meta = zf.d.get(item);
+                }
+            }
+        } catch (Throwable t) {
+            logErrorThrottled("syncLoopMode.item", unwrap(t));
+        }
+        // Очередь ещё пуста: сообщать OriginPlayer нечего (режим запомнен для onBuildMetadata).
+        if (meta == null) return;
+
+        boolean extrasChanged = false;
+        MetaFields mf = metaFields;
+        if (mf == null || mf.type != meta.getClass()) {
+            mf = MetaFields.resolve(meta.getClass());
+            metaFields = mf;
+        }
+        if (mf.ok) {
+            try {
+                Object ex = mf.I.get(meta);
+                if (ex instanceof Bundle) {
+                    Bundle eb = (Bundle) ex;
+                    int old = Integer.MIN_VALUE;
+                    try { old = eb.getInt(KEY_LOOP_MODE, Integer.MIN_VALUE); } catch (Throwable ignored) {}
+                    if (old != vivoMode) {
+                        eb.putInt(KEY_LOOP_MODE, vivoMode);
+                        extrasChanged = true;
+                    }
+                }
+            } catch (Throwable t) {
+                logErrorThrottled("syncLoopMode.extras", t);
+            }
+        }
+
+        boolean modeChanged = vivoMode != lastReportedLoopMode;
+        if (modeChanged || extrasChanged) {
+            lastReportedLoopMode = vivoMode;
+            refreshLegacyMetadataOnLooper(twm, r);
+            Log.i(TAG, "loop mode synced: repeat=" + repeatMode + " vivo=" + vivoMode
+                    + " (modeChanged=" + modeChanged + ", extrasChanged=" + extrasChanged + ")");
+        }
+    }
+
+    /** Форсирует r2n.E() — переотправку MediaMetadata в framework MediaSession (onMetadataChanged). */
+    private static void refreshLegacyMetadataOnLooper(Object twm, Refs r) {
+        try {
+            if (twm == null || r == null || !r.ok) return;
+            if (r.twmA == null || r.exmH == null || r.t2nJ == null || r.r2nA == null || r.r2nE == null) {
+                Log.w(TAG, "refreshLegacyMetadata: legacy-stub refs unavailable");
+                return;
+            }
+            Object exm = r.twmA.get(twm);
+            if (exm == null) return;
+            Object legacyStub = r.exmH.get(exm);
+            if (legacyStub == null) return;
+            Object bridge = r.t2nJ.get(legacyStub);
+            if (bridge == null) return;
+            // r2n.E() сравнивает текущий ixm с последним отправленным (equals игнорирует extras),
+            // поэтому сбрасываем кэш, иначе метод выйдет без setMetadata.
+            r.r2nA.set(bridge, null);
+            r.r2nE.invoke(bridge);
+        } catch (Throwable t) {
+            logErrorThrottled("refreshLegacyMetadata", unwrap(t));
+        }
     }
 
     private static String makeTrackSig(String mediaId, String title, String artist, long durationMs) {

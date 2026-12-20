@@ -121,6 +121,9 @@ node patcher/build.mjs --input <apk> --output <apk> --config <config.json>
    - core: `smali/ixm.smali` (`onBuildMetadata`), `smali_classes2/twm.smali` (`onSessionCreated`,
      переносится в `smali_classes8/`), `smali_classes3/b14.smali` (`onAuthHeader`, переносится в
      `smali_classes8/`) — освобождает `method_ids` (в classes2/3 ровно 65536 методов);
+   - repeat: `smali/zom.smali` (команда 15 `COMMAND_SET_REPEAT_MODE` всегда в `yom.e`),
+     `smali_classes2/t2n.smali` (`n(String, Bundle)` → `IslandPatch.onVivoCustomAction` —
+     перехват `vivomusicmix.media.action.PLAY_MODE` до фильтра session-команд);
    - browse: `exm.H/J` → `onGetChildren/onSubscribe`, `qwm.b/e/c` →
      `onGetLibraryRoot/onGetItem/onAddMediaItems`; трамплины увеличивают `.locals` на 1 и
      используют освобождённый регистр `vN`;
@@ -166,14 +169,12 @@ node patcher/patch-smali.mjs <apktool-dir> [--only core|browse|gates]... [--json
 
 ## Проверка на реальных APK
 
-- Node-порт `patch-smali.mjs` на свежем `apktool d -r` `#177gpr` даёт **байт-в-байт** те же
-  8 пропатченных smali-файлов, что и эталонное дерево `stage/apktool-work`; повторный запуск — 0
-  изменений.
+- Базовые 8 smali-патчей (core + browse + legacy-гейты) при переносе с PowerShell на Node
+  совпали **байт-в-байт** с эталонным деревом `stage/apktool-work`; повторный запуск — 0 изменений.
 - На RuStore universal APK `#177rur` (`versionCode 24026621`, 47 203 613 байт, SHA-256
-  `a7b7c9c2d4296b9e4e2cfaf583a644dde603d0517f5ebd412395618fb66ec8a4`) все anchor'ы совпали,
-  изменения логики патчей не потребовались; 8 целевых классов не изменились между `#177gpr` и
-  `#177rur`, `classes8.dex` байт-в-байт совпадает с эталоном
-  (`829586967f253ac26b91eeb6faa5c4c21cdb57281af9e08eb163ce89aa187bbb`, 100 964 байта).
+  `a7b7c9c2d4296b9e4e2cfaf583a644dde603d0517f5ebd412395618fb66ec8a4`) все anchor'ы совпали.
+  Repeat-исправление добавляет ещё 2 патча (`zom.smali`, `t2n.smali`), итого 10 smali-файлов;
+  сборка из `#177rur` и проверка на vivo V2425A (OriginOS 7) подтвердили работу кнопки повтора.
 - Сборка из `#177rur` проходит: `apksigner` v1+v2+v3, `zipalign -c -P 16 4`, badging
   `com.apple.android.music`, `arsc-tool verify` (sync authority и
   `com.yandex.passport → com.yandex.passport.wl.apple`), `classes4..7.dex` не изменены.

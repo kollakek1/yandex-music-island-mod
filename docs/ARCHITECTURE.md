@@ -28,9 +28,11 @@
 
 | Файл | Метод | Что делает |
 |---|---|---|
-| `smali/ixm.smali` | `<init>(Lhxm;)V` | вызывает `IslandPatch.onBuildMetadata(hxm)` — добавляет `vivomusicmix.media.metadata.support_event=4095L` в `hxm.H` и зеркалит рейтинг `hxm.j=hxm.i` |
+| `smali/ixm.smali` | `<init>(Lhxm;)V` | вызывает `IslandPatch.onBuildMetadata(hxm)` — добавляет `vivomusicmix.media.metadata.support_event=4095L` и `vivomusicmix.media.metadata.LOOP_MODE` в `hxm.H` и зеркалит рейтинг `hxm.j=hxm.i` |
 | `smali_classes2/twm.smali` → `smali_classes8/` | `<init>(...)V` | перед `return-void` вызывает `IslandPatch.onSessionCreated(this)`; файл переносится в `smali_classes8`, чтобы освободить `method_ids` в `classes2` |
 | `smali_classes3/b14.smali` → `smali_classes8/` | перед `const-string v2, "Authorization"` в OAuth-блоке | вызывает `IslandPatch.onAuthHeader(v1)` — перехватывает OAuth-токен; переносится в `smali_classes8` |
+| `smali/zom.smali` | сборка `yom.e` (available player commands) | снимает условное отключение команды 15 (`COMMAND_SET_REPEAT_MODE`) — repeat всегда доступен контроллерам |
+| `smali_classes2/t2n.smali` | `n(Ljava/lang/String;Landroid/os/Bundle;)V` | в начале вызывает `IslandPatch.onVivoCustomAction(action, extras)`: перехватывает `vivomusicmix.media.action.PLAY_MODE` до фильтра session-команд |
 
 `classes2`/`classes3` в исходном APK содержат ровно 65536 `method_ids`; добавление вызовов в них
 переполняет пул методов DEX. Поэтому `twm` и `b14` собираются вместе с `IslandPatch` и
@@ -73,7 +75,30 @@
 
 Сетевые списки отдаются асинхронно (`a100.o()` + executor), чтобы не блокировать Media3Looper.
 
-### 3.3 Legacy-гейты (`apply-legacy-gates.ps1`)
+### 3.3 Repeat / режим петли OriginPlayer
+
+OriginPlayer (`com.vivo.musicwidgetmix`, `CooperateController`) не вызывает стандартный
+`TransportControls.setRepeatMode()`. Вместо этого:
+
+- текущий режим читается из `MediaMetadataCompat` extra `vivomusicmix.media.metadata.LOOP_MODE`
+  (int: `1` = Repeat all, `2` = Repeat one, `3` = Shuffle);
+- клик по `iv_loop_mode` циклит `1 → 2 → 3 → 1` и отправляет кастомное действие
+  `vivomusicmix.media.action.PLAY_MODE` с тем же ключом (`MediaControllerCompat.sendCustomAction`).
+
+Обработка в моде:
+
+1. `t2n.n(action, extras)` (legacy MediaSession stub Media3) перехватывает действие через
+   `IslandPatch.onVivoCustomAction` до проверки session-команд (`r45.I`), иначе неизвестное
+   действие отбрасывается.
+2. `IslandPatch` маппит режим (`1 → REPEAT_MODE_ALL(2)`, `2 → REPEAT_MODE_ONE(1)`,
+   `3 → REPEAT_MODE_OFF(0)`) и на session looper вызывает `lns.w0(int)` (`SessionPlayerAdapter`).
+3. Тикер (каждые 750 мс) читает фактический `lns.f()`; при изменении обновляет
+   `ixm.I["vivomusicmix.media.metadata.LOOP_MODE"]` текущего `MediaItem` и форсирует
+   `r2n.E()` (`r2n.a = null` → `hjk.o()` → `j1n.K()` → `MediaSession.setMetadata()`), чтобы
+   OriginPlayer получил `onMetadataChanged` и обновил иконку.
+4. `zom.smali` дополнительно всегда оставляет `COMMAND_SET_REPEAT_MODE` в `yom.e`.
+
+### 3.4 Legacy-гейты (`apply-legacy-gates.ps1`)
 
 vivo (`com.vivo.musicwidgetmix`) подключается к сервису как к legacy `MediaBrowserService`
 (`hqm/gqm` → `zwm.e/f/g` → `r45.H(controller, commandCode)`). Media3 проверяет наличие
