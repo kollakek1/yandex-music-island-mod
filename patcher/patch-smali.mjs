@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // patch-smali.mjs — cross-platform, idempotent Node port of the three PowerShell patch scripts
 // used by the Yandex Music OriginOS Island direct mod:
-//   1. helper/apply-core-patches.ps1   (ixm, twm -> smali_classes8, b14 -> smali_classes8)
+//   1. helper/apply-core-patches.ps1   (ixm, twm, b14 -> smali_classes8, zom, t2n, e4f UI hook)
 //   2. browse/apply-browse-patches.ps1 (exm.H, exm.J, qwm.b, qwm.e, qwm.c)
 //   3. browse/apply-legacy-gates.ps1   (zwm.e x2, r4a.run x2, rs2.run)
 //
@@ -47,6 +47,69 @@ function saveTextLines(filePath, lines, nl) {
 }
 
 // ---------------------------------------------------------------- 1. core (apply-core-patches.ps1)
+
+// 6) Settings/About UI hook: call IslandSettingsUi.onFragmentStart(this) at the start of
+// e4f.onStart()V. e4f is the shared base fragment for Compose screens; the helper reacts only
+// to b200 (Settings screen) and h5 (About screen). Uses existing p0, no register/locals changes.
+function patchSettingsUi(root, log) {
+  const e4fPath = path.join(root, 'smali', 'e4f.smali');
+  if (!fs.existsSync(e4fPath)) {
+    throw new PatchError(`Required smali file not found: ${e4fPath}`);
+  }
+  const { lines, nl } = splitTextLines(readUtf8(e4fPath));
+  let methodStart = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (/^\.method\s+public\s+onStart\(\)V$/.test(lines[i].trim())) { methodStart = i; break; }
+  }
+  if (methodStart < 0) {
+    throw new PatchError('e4f.smali: method public onStart()V not found (expected non-final public onStart()V)');
+  }
+  let methodEnd = -1;
+  for (let i = methodStart + 1; i < lines.length; i++) {
+    if (lines[i].trim() === '.end method') { methodEnd = i; break; }
+  }
+  if (methodEnd < 0) throw new PatchError('e4f.smali: .end method for onStart()V not found');
+
+  const CALL = 'Lcom/kolla/ymisland/IslandSettingsUi;->onFragmentStart';
+  for (let i = methodStart; i < methodEnd; i++) {
+    if (lines[i].includes(CALL)) {
+      log('e4f.smali: already patched (Settings/About UI hook)');
+      return 0;
+    }
+  }
+
+  const superLine = 'invoke-super {p0}, Landroidx/fragment/app/Fragment;->onStart()V';
+  const superIdx = [];
+  for (let i = methodStart + 1; i < methodEnd; i++) {
+    if (lines[i].trim() === superLine) superIdx.push(i);
+  }
+  if (superIdx.length !== 1) {
+    throw new PatchError(`e4f.smali: expected exactly one '${superLine}' in onStart()V, found ${superIdx.length}`);
+  }
+  const at = superIdx[0];
+
+  // Sanity: onStart()V takes no parameters, so p0 is `this` and needs no new locals.
+  let localsOk = false;
+  for (let i = methodStart + 1; i < at; i++) {
+    const t = lines[i].trim();
+    if (/^\.locals\s+\d+$/.test(t) || /^\.registers\s+\d+$/.test(t)) { localsOk = true; break; }
+    if (t !== '' && !t.startsWith('.') && !t.startsWith('#')) break;
+  }
+  if (!localsOk) {
+    throw new PatchError('e4f.smali: .locals/.registers directive not found before invoke-super in onStart()V');
+  }
+
+  const m = /^(\s*)/.exec(lines[at]);
+  const indent = m && m[1] ? m[1] : '    ';
+  const inject = [
+    indent + '# island: settings/about mod UI hook',
+    indent + 'invoke-static {p0}, Lcom/kolla/ymisland/IslandSettingsUi;->onFragmentStart(Ljava/lang/Object;)V',
+  ];
+  lines.splice(at + 1, 0, ...inject);
+  saveTextLines(e4fPath, lines, nl);
+  log(`e4f.smali: PATCHED (IslandSettingsUi.onFragmentStart inserted after invoke-super at line ${at + 2})`);
+  return 1;
+}
 
 function patchCore(root, log) {
   const ixmPath = path.join(root, 'smali', 'ixm.smali');
@@ -294,6 +357,9 @@ function patchCore(root, log) {
       changedCount++;
     }
   }
+
+  // ---- 6. smali/e4f.smali: hook onStart() -> IslandSettingsUi (Settings/About mod UI)
+  changedCount += patchSettingsUi(root, log);
 
   return { changed: changedCount, relocatedDir: relocDir };
 }

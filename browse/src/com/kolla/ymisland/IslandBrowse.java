@@ -74,6 +74,8 @@ public final class IslandBrowse {
     public static final String PLAYLIST_PREFIX = "island:playlist:";
     /** Трек из API: island:track:<trackId>. */
     public static final String TRACK_PREFIX = "island:track:";
+    /** Псевдо-трек «Моя волна» в Download list: запускает волну через IslandWave. */
+    public static final String WAVE_ID = "island:wave";
     /** Совместимость с префиксом bridge-версии. */
     private static final String BRIDGE_TRACK_PREFIX = "ytrack:";
 
@@ -83,6 +85,8 @@ public final class IslandBrowse {
     private static final String TITLE_PLAYLISTS = "Плейлисты";
     private static final String TITLE_PLAYLIST_FALLBACK = "Плейлист";
     private static final String TITLE_TRACK_FALLBACK = "Аудиозапись";
+    private static final String TITLE_WAVE = "Моя волна";
+    private static final String SUBTITLE_WAVE = "Запустить Мою волну";
 
     // ------------------------------------------------------------------ extras / metadata keys
 
@@ -111,6 +115,7 @@ public final class IslandBrowse {
     private static final long TTL_LIKED_MS = 30_000L;
     private static final long TTL_PLAYLISTS_MS = 60_000L;
     private static final long TTL_PLAYLIST_TRACKS_MS = 60_000L;
+    private static final long TTL_LOCAL_LIST_MS = 30_000L;
     private static final long TTL_NEGATIVE_MS = 10_000L;
 
     private static final int MAX_CHILDREN = 500;
@@ -254,6 +259,8 @@ public final class IslandBrowse {
                 String title = p != null && !p.title.isEmpty() ? p.title : TITLE_PLAYLIST_FALLBACK;
                 String sub = p != null && p.trackCount > 0 ? (p.trackCount + " трек(ов)") : TITLE_PLAYLIST_FALLBACK;
                 z = folderZvm(mediaId, title, sub, p != null ? p.coverUrl : null, null);
+            } else if (WAVE_ID.equals(mediaId)) {
+                z = waveZvm();
             } else if (mediaId.startsWith(TRACK_PREFIX)) {
                 String id = cleanTrackId(mediaId.substring(TRACK_PREFIX.length()));
                 if (id.isEmpty()) return null;
@@ -308,8 +315,34 @@ public final class IslandBrowse {
                 }, swmSafe);
             }
             if (LOCAL_LIST_ID.equals(parentId)) {
-                // v1: истории прослушивания/скачанного без штатного репозитория нет — пустой список.
-                return childrenResult(Collections.emptyList(), swmSafe);
+                // Download list: включена «Моя волна» → один playable-элемент; иначе выбранный
+                // плейлист (с общим кэшем по ref "owner:kind"); иначе — пустой список.
+                boolean waveEnabled = false;
+                try {
+                    waveEnabled = IslandSettings.isWaveEnabled();
+                } catch (Throwable ignored) {
+                }
+                if (waveEnabled) {
+                    Object wave = waveZvm();
+                    if (wave == null) return childrenResult(Collections.emptyList(), swmSafe);
+                    return childrenResult(Collections.singletonList(wave), swmSafe);
+                }
+                String ref = "";
+                try {
+                    ref = IslandSettings.getPlaylistRef();
+                } catch (Throwable ignored) {
+                }
+                final String[] ok = parsePlaylistRef(ref);
+                if (ok == null) return childrenResult(Collections.emptyList(), swmSafe);
+                final String token = patchToken();
+                if (token.isEmpty()) return childrenResult(Collections.emptyList(), swmSafe);
+                return cachedChildren("playlist:" + ok[0] + ":" + ok[1] + ":" + tokenKey(token),
+                        TTL_LOCAL_LIST_MS, new Loader() {
+                            @Override
+                            public List<Object> load() {
+                                return loadPlaylistTracksZvm(token, ok[0], ok[1]);
+                            }
+                        }, swmSafe);
             }
             if (PLAYLISTS_ID.equals(parentId)) {
                 final String token = patchToken();
@@ -353,6 +386,7 @@ public final class IslandBrowse {
             boolean ours = ROOT_ID.equals(parentId) || CURRENT_LIST_ID.equals(parentId)
                     || FAVORITE_LIST_ID.equals(parentId) || LOCAL_LIST_ID.equals(parentId)
                     || PLAYLISTS_ID.equals(parentId) || parentId.startsWith(PLAYLIST_PREFIX)
+                    || WAVE_ID.equals(parentId) || parentId.startsWith(TRACK_PREFIX)
                     || (vivo && (MEDIA_BROWSER_ROOT_ID.equals(parentId) || MEDIA_SUGGESTED_ROOT_ID.equals(parentId)));
             if (!ours) return null;
             noteCaller("onSubscribe", pkg, vivo);
@@ -384,6 +418,28 @@ public final class IslandBrowse {
             noteCaller("onAddMediaItems", pkg, vivo);
             final Object w = twm != null ? twm : session();
 
+            if (WAVE_ID.equals(mediaId)) {
+                // «Моя волна» из Download list: запускаем волну и НЕ проваливаемся в launchTrack.
+                Context ctx = obtainContext(w);
+                if (ctx == null) {
+                    try {
+                        ctx = IslandPatch.getAppContext();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                boolean started = false;
+                if (ctx != null) {
+                    try {
+                        started = IslandWave.launchMyWave(ctx);
+                    } catch (Throwable t) {
+                        logError("onAddMediaItems/wave", t);
+                    }
+                } else {
+                    logW("onAddMediaItems: wave skipped — no context");
+                }
+                logI("onAddMediaItems: island:wave started=" + started);
+                return ldaC(new ArrayList<Object>());
+            }
             if (mediaId.startsWith(TRACK_PREFIX)) {
                 final String trackId = cleanTrackId(mediaId.substring(TRACK_PREFIX.length()));
                 if (trackId.isEmpty()) return null;
@@ -649,6 +705,19 @@ public final class IslandBrowse {
     /** Playable-трек из API: mediaId = island:track:<id>, hxm.q=FALSE, hxm.r=TRUE, HeartRating. */
     private static Object trackZvm(TrackInfo t, boolean favorite) {
         if (t == null || t.id == null || t.id.isEmpty()) return null;
+        return trackZvmWithId(TRACK_PREFIX + t.id, t, favorite);
+    }
+
+    /** «Моя волна» в Download list: playable-элемент (как трек) с mediaId island:wave. */
+    private static Object waveZvm() {
+        TrackInfo t = new TrackInfo();
+        t.title = TITLE_WAVE;
+        t.artist = SUBTITLE_WAVE;
+        return trackZvmWithId(WAVE_ID, t, false);
+    }
+
+    private static Object trackZvmWithId(String mediaId, TrackInfo t, boolean favorite) {
+        if (mediaId == null || mediaId.isEmpty() || t == null) return null;
         try {
             Object hxm = newHxm();
             if (hxm == null) return null;
@@ -683,13 +752,13 @@ public final class IslandBrowse {
             b.putString(KEY_LIKE_STATE, liked ? "liked" : "neutral");
             b.putBoolean(KEY_LIKE_SUPPORT, true);
             b.putBoolean(KEY_DISLIKE_SUPPORT, true);
-            b.putString(KEY_ISLAND_TRACK_ID, t.id);
+            if (t.id != null && !t.id.isEmpty()) b.putString(KEY_ISLAND_TRACK_ID, t.id);
             if (t.albumId != null && !t.albumId.isEmpty()) b.putString(KEY_ISLAND_ALBUM_ID, t.albumId);
             setField(hxm, "H", b);
 
             Object ixm = newIxm(hxm);
             if (ixm == null) return null;
-            return newZvm(TRACK_PREFIX + t.id, ixm);
+            return newZvm(mediaId, ixm);
         } catch (Throwable e) {
             logError("trackZvm", e);
             return null;
@@ -1531,6 +1600,19 @@ public final class IslandBrowse {
         if (c <= 0 || c >= rest.length() - 1) return null;
         String owner = rest.substring(0, c);
         String kind = rest.substring(c + 1);
+        if (!PLAYLIST_OWNER.matcher(owner).matches()) return null;
+        if (!PLAYLIST_KIND.matcher(kind).matches()) return null;
+        return new String[]{owner, kind};
+    }
+
+    /** "owner:kind" из IslandSettings.getPlaylistRef() → [owner, kind] или null. */
+    static String[] parsePlaylistRef(String ref) {
+        if (ref == null) return null;
+        String s = ref.trim();
+        int c = s.indexOf(':');
+        if (c <= 0 || c >= s.length() - 1) return null;
+        String owner = s.substring(0, c);
+        String kind = s.substring(c + 1);
         if (!PLAYLIST_OWNER.matcher(owner).matches()) return null;
         if (!PLAYLIST_KIND.matcher(kind).matches()) return null;
         return new String[]{owner, kind};

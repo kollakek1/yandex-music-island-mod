@@ -114,6 +114,20 @@ session-команд у контроллера ещё до вызова колб
 Патч заменяет проверки на безусловный переход (с маркерами `# island: skip ...`). В активной
 ветке `zwm.e` (`exm.I == null`) `onGetRoot` идёт через `rs2` case 4 → `exm.I` → `qwm.b`.
 
+### 3.5 Настройки, Download list и «О приложении»
+
+- `smali/e4f.smali` (`onStart()V`) → `IslandSettingsUi.onFragmentStart(this)` для всех
+  Compose-фрагментов; helper реагирует только на `b200` (настройки) и `h5` (About).
+- `IslandSettings` хранит выбор в `SharedPreferences` (`ym_island_mod_settings`):
+  `download_list_wave_enabled`, `download_list_playlist` (`owner:kind`), `..._title`.
+- `IslandBrowse.onGetChildren(LOCAL_LIST_ID)`: включена «Моя волна» → один playable-элемент
+  `island:wave`; иначе выбранный плейлист → `loadPlaylistTracksZvm` (с `TrackContext`, поэтому
+  тап по треку запускает очередь нативно, как в `Favorites list`); иначе пустой список.
+- `IslandBrowse.onAddMediaItems(island:wave)` → `IslandWave.launchMyWave(ctx)`: сначала нативный
+  запуск волны через playback control (`mr0(qhz(phz.a))` → `ezj(q3n, ..., 7)` → `vca0.w`), при
+  неудаче — deeplink `yandexmusic://play-vibe/last` через `UrlActivity` (может блокироваться BAL
+  в фоне).
+
 ## 4. Сборка APK
 
 1. `apktool d` исходного universal APK RuStore → smali-дерево (`smali`, `smali_classes2..7`).
