@@ -1,0 +1,24 @@
+# Build / runtime artifacts (APKs are published via GitHub Releases, not committed)
+dist/
+build/
+build-work/
+work/
+out/
+logs/
+node_modules/
+*.apk
+*.zip
+*.dex
+*.class
+*.log
+
+# Decompiled upstream / downloaded originals
+decompiled/
+upstream/
+rustore-upstream.apk
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

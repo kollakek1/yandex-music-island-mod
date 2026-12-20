@@ -1,0 +1,77 @@
+name: Ошибка в моде
+description: Что-то не работает в карточке, островке, лирике, лайках или списках
+title: "[Ошибка] "
+labels:
+  - ошибка
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо, что сообщаете об ошибке! Перед отправкой проверьте, что установлена
+        **последняя версия из раздела «Releases»**, а оригинальное приложение с пакетом
+        `com.apple.android.music` (Apple Music / MiniPlayer 2.0) удалено.
+
+  - type: input
+    id: mod_version
+    attributes:
+      label: Версия мода
+      description: Версия из названия релиза или `version.json` (например, `2026.12.2 #177rur (24026621)`)
+      placeholder: "2026.12.2 #177rur (24026621)"
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: Устройство и прошивка
+      description: Модель, версия OriginOS и Android
+      placeholder: "vivo V2425A, OriginOS 7, Android 17"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Что именно не работает
+      multiple: true
+      options:
+        - Карточка/островок пустые или без названия/обложки
+        - Не работают кнопки play/pause, next/prev, перемотка
+        - Лайк (сердце) не переключается
+        - Нет синхронной лирики
+        - Не загружаются списки (Playlist / Favorites list)
+        - Не запускается трек из списка
+        - Установка/вход/Passport
+        - Другое
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Описание проблемы
+      description: Что вы делали, что ожидали и что получилось на самом деле
+      placeholder: "Открыл панель атомного плеера, перешёл во вкладку Playlist — ..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Логи (если есть)
+      description: |
+        Вывод `adb logcat -d -v time | Select-String "YandexIslandMod|YandexIslandBrowse"`
+        или скриншоты. **Не прикладывайте OAuth-токены и личные данные.**
+      render: text
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Проверки
+      options:
+        - label: Установлена последняя версия из Releases
+          required: true
+        - label: На телефоне нет Apple Music / MiniPlayer 2.0 с тем же пакетом
+          required: true
+        - label: В логах нет личных токенов и персональных данных
+          required: true

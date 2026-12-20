@@ -1,0 +1,131 @@
+{
+  "meta": {
+    "app": "Yandex Music 2026.12.2 #177gpr",
+    "versionCode": 24026621,
+    "oldPackage": "ru.yandex.music",
+    "newPackage": "com.kugou.android",
+    "signing": "dev key (not Yandex cert aca405de…); APK Signature Scheme v1+v2+v3",
+    "sources": {
+      "manifest": "yandex-music-apk/decompiled/apktool/AndroidManifest.xml",
+      "smali": "yandex-music-apk/decompiled/apktool/smali*",
+      "jadx": "yandex-music-apk/decompiled/jadx/sources"
+    }
+  },
+
+  "manifest": {
+    "comment": "base AndroidManifest.xml. In-place string-pool value replacements keep string indices/count, so AXML tree and resource map stay valid. All listed pool entries were verified unique and referenced only by the listed attribute kinds (tools/dump-axml-strings.mjs, tools/axml-replace.mjs).",
+    "inPlaceStringPoolReplacements": [
+      {
+        "old": "ru.yandex.music.passport",
+        "new": "com.kugou.android.passport",
+        "attrs": ["scheme"],
+        "occurrences": 4,
+        "manifestLines": [440, 446, 572, 696],
+        "priority": "required-for-passport-redirects",
+        "why": "Passport SDK builds the redirect scheme as getPackageName() + \".passport\" (SocialBrowserActivity checks data.getScheme().equals(getPackageName()+\".passport\"); common/browser/d.java:62; bouncer/.../p1.java:63; social/c.java:3042; social/esia/w.java:380; sloth/age/v.java:73). With the package renamed but the old scheme, SDK-generated redirects com.kugou.android.passport://... match no activity. Server-side retpath acceptance of com.kugou.android.passport://social/ for client_id 23cab… must be verified on device; if rejected, alternative = keep old scheme and patch SDK scheme builders (see report)."
+      },
+      {
+        "old": "/magic-link/ru.yandex.music/finish",
+        "new": "/magic-link/com.kugou.android/finish",
+        "attrs": ["path"],
+        "occurrences": 1,
+        "manifestLines": [666],
+        "priority": "recommended",
+        "why": "Passport manifest validator (com.yandex.passport.internal.v.j, line 229-236) expects https://yx<client_id>.oauth.yandex.ru/magic-link/<getPackageName()>/finish. Non-fatal in release builds (errors only merged into fatal list when android:debuggable=true, v49.java:147-152), but should match. Server-generated magic links may still use ru.yandex.music."
+      },
+      {
+        "old": "Accounts: ru.yandex.music",
+        "new": "Accounts: com.kugou.android",
+        "attrs": ["label"],
+        "occurrences": 1,
+        "manifestLines": [603],
+        "priority": "cosmetic"
+      },
+      {
+        "old": "LoginSDK: ru.yandex.music",
+        "new": "LoginSDK: com.kugou.android",
+        "attrs": ["label"],
+        "occurrences": 1,
+        "manifestLines": [604],
+        "priority": "cosmetic"
+      },
+      {
+        "old": "SSO: ru.yandex.music",
+        "new": "SSO: com.kugou.android",
+        "attrs": ["label"],
+        "occurrences": 1,
+        "manifestLines": [645],
+        "priority": "cosmetic"
+      }
+    ],
+    "attributeRepointOrRemovalAlreadyDoneByPackTool": [
+      {"attr": "manifest@package", "old": "ru.yandex.music", "new": "com.kugou.android", "note": "pool string 'ru.yandex.music' is SHARED with <data android:host=\"ru.yandex.music\"> (plus://ru.yandex.music/sbp/redirect, line 709). Never replace the shared pool value; append a new string and repoint only the package attribute. Host of plus://ru.yandex.music/sbp/redirect MUST stay ru.yandex.music."},
+      {"attr": "provider@authorities", "count": 11, "newPattern": "com.kugou.android.* / <sdk prefix>.com.kugou.android", "note": "androidx-startup, firebaseinitprovider, musicfileprovider, passport InternalProvider/AuthSdkProvider/SsoContentProvider, passport.sloth.fileprovider, AppInitializer, appmetrica.preloadinfo.retail, PlusLumenImageFileProvider, PlusSdkFileProvider. SyncProvider uses @string/passport_sync_adapter_content_authority (patched in resources.arsc)."},
+      {"attr": "permission@name (declarations)", "action": "remove", "lines": [109, 119], "note": "com.yandex.music.RELAY_PERMISSION and com.yandex.permission.READ_CREDENTIALS. AOSP InstallPackageHelper throws INSTALL_FAILED_DUPLICATE_PERMISSION when a new package redeclares a permission owned by another package with a different signature. On the test phone ru.yandex.yandexmaps declares com.yandex.permission.READ_CREDENTIALS (confirmed via dumpsys package + real install failure). uses-permission entries (lines 110, 117) stay: requesting unknown/foreign permission is harmless; Passport manifest validator requires requested AM_COMMUNICATION (line 118)."},
+      {"attr": "service@intent-filter", "action": "add", "note": "vivo action com.vivo.musicwidgetmix.support.service on Media3LibraryService — done by pack tool."}
+    ],
+    "keepUnchanged": [
+      {"what": "all android:name / targetActivity / appComponentFactory class names ru.yandex.music.*, com.yandex.*", "why": "class names, not package identity"},
+      {"what": "<data android:host=\"ru.yandex.music\" android:path=\"/sbp/redirect\" android:scheme=\"plus\"/> (line 709)", "why": "SBP payment return URI registered server-side for ru.yandex.music"},
+      {"what": "action ru.yandex.music.action.ymp.SILENT_PUSH_RECEIVE (line 379)", "why": "action namespace, internal contract"},
+      {"what": "meta-data name ru.yandex.music.data.sql.YMContentProvider (line 350)", "why": "androidx.startup initializer class name (actually class ru.yandex.music.data.sql.YMContentProvider)"},
+      {"what": "sspPrefix com.yandex. / ru.yandex. (lines 631, 635)", "why": "package-removed events for Yandex apps"},
+      {"what": "host yx23cabbbdc6cd418abb4b39c32c41195d.oauth.yandex.ru (line 666)", "why": "tied to client_id"},
+      {"what": "scheme yandexmusic / yandexradio and https app-link hosts music.yandex.ru etc.", "why": "external deeplinks; autoVerify will fail for new package anyway (assetlinks are bound to ru.yandex.music + Yandex cert)"},
+      {"what": "process @string/passport_process_name = \":passport\", @string/pay_sdk_process_name = \"\"", "why": "relative process names; resolved as com.kugou.android:passport automatically; Passport validator compares serviceInfo.processName with packageName + \":passport\""}
+    ]
+  },
+
+  "resourcesArsc": {
+    "comment": "resources.arsc of base.apk (global string pool is UTF-8, 4732 strings, 1 style; ResTable_package.name is fixed 128 UTF-16 chars). Patcher: tools/arsc-tool.mjs.",
+    "base": {
+      "globalStringPoolReplace": [
+        {"old": "com.yandex.passport.sync.ru.yandex.music", "new": "com.yandex.passport.sync.com.kugou.android", "why": "FATAL at startup: Passport validateAndThrow (defpackage/v49.java:116-118) compares getString(passport_sync_adapter_prefix)+\": \" packageName with passport_sync_adapter_content_authority; mismatch -> Log.e(\"PassportRuntime\", \"Invalid value in passport_sync_adapter_content_authority\") -> System.exit(0) in main and :passport processes (v49.java:151-153). Also SyncProvider authority and res/xml/passport_sync_adapter.xml use this string."}
+      ],
+      "packageName": {"old": "ru.yandex.music", "new": "com.kugou.android", "why": "Resources.getIdentifier(name, type, context.getPackageName()) compares the explicit package against ResTable_package.name (AOSP AssetManager2::GetResourceId). With arsc name ru.yandex.music and getPackageName()=com.kugou.android every such lookup returns 0. Live crash: YandexMetricaPush.init -> FirebasePushServiceControllerProvider -> f.java reads google_app_id/google_api_key via CoreUtils.getStringFromResources -> null -> IllegalStateException 'Metrica Push SDK is not activated correctly'. Also affects Coil ResourceUriLoader (android.resource://), AppMetrica push icons, Firebase Messaging fallback, ConstraintLayout/MotionLayout id lookups, Crashlytics keys, DivKit images."}
+    },
+    "splits": {
+      "split_config.ru.apk": {"packageName": {"old": "ru.yandex.music", "new": "com.kugou.android"}},
+      "split_config.xxxhdpi.apk": {"packageName": {"old": "ru.yandex.music", "new": "com.kugou.android"}},
+      "split_config.arm64_v8a.apk": {"note": "no resources.arsc"}
+    },
+    "keepUnchanged": ["ru.yandex.music.player.BottomPlayerScrollingViewBehavior (string resource = class name)", "all resource IDs 0x7f… and R classes (ru.yandex.music.R) stay valid"]
+  },
+
+  "splits": {
+    "manifestPackage": {"old": "ru.yandex.music", "new": "com.kugou.android", "files": ["split_config.arm64_v8a.apk", "split_config.ru.apk", "split_config.xxxhdpi.apk"], "note": "PackageManager requires split package == base package; split attribute values (config.arm64_v8a etc.) unchanged."},
+    "resourcesArsc": "rename ResTable_package.name in split_config.ru.apk and split_config.xxxhdpi.apk (files in out/stage/splits/)"
+  },
+
+  "dex": {
+    "required": [
+      {
+        "id": "passport-release-runtime-checks",
+        "file": "smali/b03.smali (classes.dex)",
+        "method": "private final k(Ljava/lang/Object;)Ljava/lang/Object; (lines 97-1123)",
+        "problem": "Passport SDK releaseRuntimeChecks: own signing cert SHA-256 must equal Yandex production cert (i.d()) or one of two Yandex dev certs (i.c()), otherwise (not debuggable, not *.wl*, not test package) logs 'Passport initial error: java.lang.IllegalStateException: Internal error, application signature mismatch' and posts y91 -> Process.killProcess + System.exit(0). Reproduced live on 2026-12-20 17:23.",
+        "smaliPatchVariantA_earlyReturn": ["after ':locals 8' insert 'sget-object v0, Lh09;->a:Lh09;' and 'return-object v0' (already done by pack/dex-build)"],
+        "smaliPatchVariantB_minimal": ["line 926: 'if-eqz v2, :cond_10' -> 'if-eqz v2, :goto_7' (both pass/fail paths fall through to return Unit)"],
+        "binaryPatch": "node tools/dex-sigcheck-patch.mjs <base.apk|classes.dex> <out> [--dex-out] — retargets if-eqz v2 from crash block pc 0x194 to success block pc 0x1f2 (2 bytes), recomputes dex SHA-1 + adler32.",
+        "priority": "required"
+      }
+    ],
+    "optional": [
+      {"what": "ru.yandex.music.constants in video SDK config (smali_classes6/n1l.smali:325,703,1899; smali_classes6/wea.smali:415; smali_classes4/q280.smali:1704) and OTel app.id (smali_classes4/si30.smali:536)", "recommendation": "do not patch (analytics/app-id, no functional dependency)"},
+      {"what": "VkNativeSocialAuthActivity.smali:374 static map keyed by package name -> VK app id", "recommendation": "optional: VK native social login will not find app id after rename; QR/Yandex ID login unaffected"},
+      {"what": "smali_classes5/gr0.smali:51 'android.resource://ru.yandex.music/drawable/' (Android Auto/CarPlay placeholder art URIs)", "recommendation": "optional patch to getPackageName(); with renamed arsc Coil loader (kh2) resolves by context package anyway, other loaders using URI authority won't find package ru.yandex.music"},
+      {"what": "smali_classes4/qjn.smali:1684 '/storage/emulated/0/Android/data/ru.yandex.music/files/' (fallback path in DB migration)", "recommendation": "optional patch; only used if no storage locations found during legacy cache migration"},
+      {"what": "smali/be1.smali:480,489 broadcast ru.yandex.music.APP_READY with receiverPermission com.yandex.music.RELAY_PERMISSION", "recommendation": "no patch needed for core; permission declaration removed -> broadcast is not delivered to anyone (Relay external integration only)"},
+      {"what": "WakeLock tag smali/s4n.smali:280, Media3 UA prefix smali/ru50.smali:3373, notification channel ids ru.yandex.music.notifications.*, actions ru.yandex.music.action.*, VPN_CHALLENGE_* prefs keys", "recommendation": "keep (internal identifiers / cosmetic)"}
+    ]
+  },
+
+  "deviceVerification": {
+    "logcatMustNotContain": ["PassportRuntime: Invalid value in passport_sync_adapter_content_authority", "PassportRuntime: Passport initial error", "System.exit called, status: 0", "FATAL EXCEPTION", "Metrica Push SDK is not activated correctly"],
+    "checks": [
+      "adb logcat -c; launch; adb logcat -d | grep -E 'PassportRuntime|AndroidRuntime|FATAL|kugou.*System.exit'",
+      "adb shell dumpsys package com.kugou.android | grep -E 'authorities|passport|versionName|signatures'",
+      "adb shell dumpsys activity activities | grep -E 'ResumedActivity|kugou'"
+    ]
+  }
+}

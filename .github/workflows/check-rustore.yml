@@ -1,0 +1,398 @@
+name: Проверка RuStore и релиз
+
+# Проверяет RuStore каждые 8 часов (cron в UTC), собирает OriginOS Island mod
+# при изменении upstream-версии и публикует GitHub Release.
+# Push-триггера нет: коммит бота с version.json не должен запускать workflow.
+on:
+  schedule:
+    - cron: '0 */8 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Пересобрать и переопубликовать релиз, даже если версия в RuStore не изменилась'
+        required: false
+        default: false
+        type: boolean
+
+# Минимальные права для GITHUB_TOKEN:
+# - contents: write — создание/обновление релиза, тега и push version.json;
+# - issues: write   — создание/обновление issue при сбое (метка autopatch-failure).
+permissions:
+  contents: write
+  issues: write
+
+# Не допускаем параллельные запуски: два одновременных релиза/пуша version.json не нужны.
+concurrency:
+  group: check-rustore
+  cancel-in-progress: false
+
+env:
+  MOD_APK_NAME: YandexMusic-Island-apple-universal.apk
+
+jobs:
+  check-and-release:
+    name: Проверка RuStore, сборка и релиз
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Клонирование репозитория
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Проверка, что запуск из ветки
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE:-}" != "branch" ]]; then
+            echo "::error::Workflow check-rustore запускается только из ветки (ref=${GITHUB_REF:-?}, type=${GITHUB_REF_TYPE:-?})."
+            exit 1
+          fi
+
+      - name: Установка Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Установка Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Установка Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: true
+
+      - name: Установка пакетов Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          if [[ -z "$ANDROID_HOME" ]]; then
+            echo "::error::setup-android не задал ANDROID_HOME/ANDROID_SDK_ROOT."
+            exit 1
+          fi
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Проверка инструментов
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${ANDROID_HOME:-}" && -n "${ANDROID_SDK_ROOT:-}" ]]; then
+            export ANDROID_HOME="$ANDROID_SDK_ROOT"
+            echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          fi
+          if [[ -z "${ANDROID_SDK_ROOT:-}" && -n "${ANDROID_HOME:-}" ]]; then
+            export ANDROID_SDK_ROOT="$ANDROID_HOME"
+            echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          fi
+          echo "ANDROID_HOME=${ANDROID_HOME:-<unset>}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-<unset>}"
+          test -n "${ANDROID_HOME:-}"
+          test -n "${ANDROID_SDK_ROOT:-}"
+          test -d "$ANDROID_HOME/platforms/android-35"
+          test -d "$ANDROID_HOME/build-tools/35.0.0"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          node --version
+          java -version
+          javac -version
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" --version
+
+      - name: Проверка новой версии в RuStore
+        id: check
+        shell: bash
+        env:
+          # github.event.inputs.force приходит строкой 'true'/'false' (на schedule — пусто),
+          # поэтому выражение с || даёт гарантированные 'true'/'false' для bash.
+          FORCE_REBUILD: ${{ github.event.inputs.force || 'false' }}
+        run: |
+          set -euo pipefail
+          mkdir -p ci-logs
+          args=(
+            --config config.json
+            --version-file version.json
+            --download rustore-upstream.apk
+            --github-output
+          )
+          if [[ "${FORCE_REBUILD,,}" == "true" ]]; then
+            echo "Режим force: пересборка будет запущена даже при совпадении версии."
+            args+=(--force)
+          fi
+          node patcher/check-rustore.mjs "${args[@]}" 2>&1 | tee ci-logs/check.log
+
+      - name: Проверка результатов check-rustore
+        shell: bash
+        env:
+          CHANGED: ${{ steps.check.outputs.changed }}
+          VERSION_CODE: ${{ steps.check.outputs.version_code }}
+          VERSION_NAME: ${{ steps.check.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          case "$CHANGED" in
+            true)
+              if [[ ! "$VERSION_CODE" =~ ^[0-9]+$ ]]; then
+                echo "::error::Некорректный version_code от check-rustore.mjs: '${VERSION_CODE}'."
+                exit 1
+              fi
+              if [[ -z "$VERSION_NAME" ]]; then
+                echo "::error::Пустой version_name от check-rustore.mjs."
+                exit 1
+              fi
+              if [[ ! -s rustore-upstream.apk ]]; then
+                echo "::error::check-rustore.mjs не скачал rustore-upstream.apk."
+                exit 1
+              fi
+              echo "Обнаружена версия: ${VERSION_NAME} (${VERSION_CODE})."
+              ;;
+            false)
+              echo "Версия не изменилась — сборка и релиз не требуются."
+              ;;
+            *)
+              echo "::error::check-rustore.mjs должен записать changed=true|false (получено: '${CHANGED}')."
+              exit 1
+              ;;
+          esac
+
+      - name: Вычисление метаданных релиза
+        id: meta
+        if: steps.check.outputs.changed == 'true'
+        shell: bash
+        env:
+          VERSION_CODE: ${{ steps.check.outputs.version_code }}
+          VERSION_NAME: ${{ steps.check.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          node scripts/release-meta.mjs \
+            --config config.json \
+            --version-code "$VERSION_CODE" \
+            --version-name "$VERSION_NAME" \
+            --repository "$GITHUB_REPOSITORY" \
+            --server-url "$GITHUB_SERVER_URL" \
+            --github-output 2>&1 | tee ci-logs/meta.log
+
+      - name: Сборка APK мода
+        if: steps.check.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist ci-logs
+          node patcher/build.mjs \
+            --input rustore-upstream.apk \
+            --output "dist/${MOD_APK_NAME}" \
+            --config config.json \
+            --work build-work 2>&1 | tee ci-logs/build.log
+
+      - name: Проверка APK и генерация SHA256SUMS
+        id: checksums
+        if: steps.check.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="dist/${MOD_APK_NAME}"
+          if [[ ! -f "$apk" ]]; then
+            echo "::error::APK не найден: $apk"
+            exit 1
+          fi
+          size="$(stat -c '%s' "$apk")"
+          # Заведомо нетривиальный размер: реальный APK — десятки МиБ.
+          min_size=$((10 * 1024 * 1024))
+          if (( size < min_size )); then
+            echo "::error::APK слишком маленький: ${size} байт (ожидается не менее ${min_size})."
+            exit 1
+          fi
+          unzip -tq "$apk" >/dev/null
+          (
+            cd dist
+            sha256sum "$MOD_APK_NAME" > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+          sha256="$(awk '{print $1}' dist/SHA256SUMS.txt)"
+          if [[ ! "$sha256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Не удалось вычислить SHA-256 для $apk."
+            exit 1
+          fi
+          {
+            echo "sha256=$sha256"
+            echo "size=$size"
+          } >> "$GITHUB_OUTPUT"
+          echo "APK: $apk"
+          echo "Размер: $size байт"
+          echo "SHA-256: $sha256"
+
+      - name: Генерация заметок релиза
+        if: steps.check.outputs.changed == 'true'
+        shell: bash
+        env:
+          VERSION_CODE: ${{ steps.check.outputs.version_code }}
+          VERSION_NAME: ${{ steps.check.outputs.version_name }}
+          DOWNLOAD_URL: ${{ steps.check.outputs.download_url }}
+          RELEASE_URL: ${{ steps.meta.outputs.release_url }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          notes_file="${RUNNER_TEMP}/release-notes.md"
+          node scripts/release-notes.mjs \
+            --config config.json \
+            --version-code "$VERSION_CODE" \
+            --version-name "$VERSION_NAME" \
+            --sha256sums dist/SHA256SUMS.txt \
+            --apk "dist/${MOD_APK_NAME}" \
+            --download-url "$DOWNLOAD_URL" \
+            --release-url "$RELEASE_URL" \
+            --run-url "$RUN_URL" \
+            --commit "$COMMIT_SHA" \
+            --repository "$GITHUB_REPOSITORY" \
+            --server-url "$GITHUB_SERVER_URL" \
+            --output "$notes_file" 2>&1 | tee ci-logs/notes.log
+          echo "Release notes: $notes_file"
+
+      - name: Публикация GitHub Release
+        id: publish
+        if: steps.check.outputs.changed == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_TITLE: ${{ steps.meta.outputs.title }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          apk="dist/${MOD_APK_NAME}"
+          sums="dist/SHA256SUMS.txt"
+          notes_file="${RUNNER_TEMP}/release-notes.md"
+          for file in "$apk" "$sums" "$notes_file"; do
+            if [[ ! -f "$file" ]]; then
+              echo "::error::Не найден файл для публикации релиза: $file"
+              exit 1
+            fi
+          done
+
+          if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "Релиз $RELEASE_TAG уже существует — обновляем ассеты и описание."
+            gh release upload "$RELEASE_TAG" "$apk" "$sums" --clobber --repo "$GH_REPO"
+            gh release edit "$RELEASE_TAG" \
+              --title "$RELEASE_TITLE" \
+              --notes-file "$notes_file" \
+              --latest \
+              --repo "$GH_REPO"
+          else
+            echo "Создаём релиз $RELEASE_TAG."
+            gh release create "$RELEASE_TAG" "$apk" "$sums" \
+              --repo "$GH_REPO" \
+              --title "$RELEASE_TITLE" \
+              --notes-file "$notes_file" \
+              --target "$TARGET_SHA" \
+              --latest
+          fi
+
+          release_url="$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json url --jq .url 2>/dev/null || true)"
+          if [[ -z "$release_url" ]]; then
+            release_url="${GITHUB_SERVER_URL}/${GH_REPO}/releases/tag/${RELEASE_TAG}"
+          fi
+          echo "release_url=$release_url" >> "$GITHUB_OUTPUT"
+          echo "Опубликовано: $release_url"
+
+      - name: Обновление version.json и push
+        if: steps.check.outputs.changed == 'true'
+        shell: bash
+        env:
+          VERSION_CODE: ${{ steps.check.outputs.version_code }}
+          VERSION_NAME: ${{ steps.check.outputs.version_name }}
+          SHA256: ${{ steps.checksums.outputs.sha256 }}
+          APK_SIZE: ${{ steps.checksums.outputs.size }}
+          RELEASE_URL: ${{ steps.publish.outputs.release_url }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          TARGET_BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          node scripts/update-version.mjs \
+            --file version.json \
+            --config config.json \
+            --version-code "$VERSION_CODE" \
+            --version-name "$VERSION_NAME" \
+            --sha256 "$SHA256" \
+            --size "$APK_SIZE" \
+            --release-url "$RELEASE_URL" \
+            --repository "$GITHUB_REPOSITORY" \
+            --server-url "$GITHUB_SERVER_URL" 2>&1 | tee ci-logs/version.log
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [[ -z "$(git status --porcelain -- version.json)" ]]; then
+            echo "version.json уже актуален — коммит не требуется."
+            exit 0
+          fi
+
+          echo "Изменения version.json:"
+          git --no-pager diff -- version.json
+          git add version.json
+          git commit -m "chore(release): update version.json for ${RELEASE_TAG} [skip ci]"
+
+          # Push с rebase-повторами: ветка могла уйти вперёд, пока шла сборка.
+          for attempt in 1 2 3; do
+            echo "Отправка version.json в ${TARGET_BRANCH} (попытка ${attempt}/3)."
+            if ! git fetch origin "+refs/heads/${TARGET_BRANCH}:refs/remotes/origin/${TARGET_BRANCH}"; then
+              echo "::warning::Не удалось получить origin/${TARGET_BRANCH} (попытка ${attempt})."
+              sleep $((attempt * 5))
+              continue
+            fi
+            if ! git rebase "origin/${TARGET_BRANCH}"; then
+              echo "::warning::Не удалось выполнить rebase на origin/${TARGET_BRANCH} (попытка ${attempt})."
+              git rebase --abort >/dev/null 2>&1 || true
+              sleep $((attempt * 5))
+              continue
+            fi
+            if git push origin "HEAD:refs/heads/${TARGET_BRANCH}"; then
+              echo "version.json отправлен в ${TARGET_BRANCH}."
+              exit 0
+            fi
+            echo "::warning::Не удалось отправить коммит в ${TARGET_BRANCH} (попытка ${attempt})."
+            sleep $((attempt * 5))
+          done
+
+          echo "::error::Не удалось отправить version.json в ${TARGET_BRANCH} после 3 попыток. Проверьте защиту ветки и права contents: write."
+          exit 1
+
+      - name: Загрузка логов workflow
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-rustore-logs
+          path: ci-logs/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Создание issue при сбое
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION_CODE: ${{ steps.check.outputs.version_code }}
+          VERSION_NAME: ${{ steps.check.outputs.version_name }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          DOWNLOAD_URL: ${{ steps.check.outputs.download_url }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EVENT_NAME: ${{ github.event_name }}
+          FORCE_REBUILD: ${{ github.event.inputs.force || 'false' }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+          ACTOR: ${{ github.actor }}
+          LOG_DIR: ci-logs
+          ARTIFACT_NAME: check-rustore-logs
+        run: |
+          set -euo pipefail
+          if [[ -f scripts/report-failure.sh ]]; then
+            bash scripts/report-failure.sh || echo "::warning::report-failure.sh завершился с ошибкой; исходный сбой workflow сохранён."
+          else
+            echo "::warning::scripts/report-failure.sh не найден (возможно, checkout не выполнен); issue о сбое не создан."
+          fi

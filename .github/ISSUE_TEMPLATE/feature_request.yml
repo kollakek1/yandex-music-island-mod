@@ -1,0 +1,50 @@
+name: Идея или улучшение
+description: Предложить новую функцию или улучшение мода
+title: "[Идея] "
+labels:
+  - улучшение
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Какую задачу это решает?
+      description: Опишите, что сейчас неудобно или чего не хватает
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Предлагаемое решение
+      description: Как должна работать функция в идеале
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Альтернативы
+      description: Какие ещё варианты вы рассматривали
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Область
+      multiple: true
+      options:
+        - Островок и карточка
+        - Лайки и рейтинг
+        - Лирика
+        - Списки и плейлисты
+        - Passport и вход
+        - Автопатчер и CI
+        - Документация
+        - Другое
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Дополнительный контекст
+      description: Скриншоты, ссылки на протокол OriginOS, примеры из других плееров

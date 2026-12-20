@@ -1,0 +1,10 @@
+{
+  "upstreamPackage": "ru.yandex.music",
+  "upstreamAppId": 303463871,
+  "modPackage": "com.apple.android.music",
+  "tag": "apple",
+  "accountSuffix": "apple",
+  "serviceClass": "com.yandex.music.shared.media.session.session.Media3LibraryService",
+  "actionName": "com.vivo.musicwidgetmix.support.service",
+  "outputApk": "YandexMusic-Island-apple-universal.apk"
+}
