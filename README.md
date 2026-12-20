@@ -162,6 +162,7 @@ version.json                          последняя обработанна�
 
 ## Документация
 
+- [`CHANGELOG.md`](CHANGELOG.md) — история версий и релизов.
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — как устроен мод: smali-патчи, browse-дерево,
   legacy-гейты, сборка APK, Passport и переименование.
 - [`docs/PATCHER.md`](docs/PATCHER.md) — CLI автопатчера, флаги, конвейер сборки, RuStore API,

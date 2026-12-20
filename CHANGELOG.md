@@ -1,0 +1,36 @@
+# История изменений
+
+Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии соответствуют
+тегам GitHub Releases (`v<versionName>-<versionCode>`).
+
+## [2026.12.2-177rur-24026621] — 2026-12-20
+
+Первый публичный релиз прямого мода Яндекс Музыки для OriginOS Island.
+
+### Добавлено
+
+- Прямой мод официального APK Яндекс Музыки `2026.12.2 #177rur` (`versionCode 24026621`) из
+  RuStore: переименование в `com.apple.android.music`, подпись dev-ключом, обход проверки подписи
+  Passport, accountType `com.yandex.passport.wl.apple`.
+- Интеграция с атомным плеером OriginOS Island: карточка/островок, локскрин, шторка и Центр
+  управления; обложка, название, исполнитель, прогресс, перемотка, play/pause, next/prev, repeat,
+  лайк (`support_event=4095L`, `HeartRating`).
+- Синхронная лирика через `lrc_change` (Яндекс API → LRCLIB → Musixmatch → NetEase).
+- Списки `Playlist` (текущая очередь) и `Favorites list` («Мне нравится»); browse-дерево с
+  пользовательскими плейлистами `yandex_island_playlists`; запуск треков через `UrlActivity`.
+- Обход legacy-гейтов MediaBrowser (`50000/50001/50003/50004`) для `com.vivo.musicwidgetmix` —
+  без него списки падали с `Failed to get lists`.
+- Автопатчер на Node.js (`patcher/`): клиент RuStore API, smali-патчи (core, browse, legacy-гейты),
+  сборка universal APK, compat-правки AXML/`resources.arsc`/`classes.dex`, `zipalign`,
+  `apksigner` и проверки.
+- GitHub Actions `Проверка RuStore и релиз`: проверка каждые 8 часов, автоматическая сборка и
+  публикация GitHub Release, обновление `version.json`, issue `autopatch-failure` при сбое.
+- Русскоязычная документация (`README.md`, `docs/ARCHITECTURE.md`, `docs/PATCHER.md`,
+  `docs/CI.md`, `docs/DEVELOPMENT.md`), шаблоны issue/PR и исследование протокола в `analysis/`.
+
+### Известные ограничения
+
+- Вкладка `Download list` (`vivomusicmix_local_list`) пуста.
+- Пользовательские плейлисты не отображаются в трёх фиксированных вкладках OriginOS (доступны
+  только в browse-дереве, если хост умеет открывать вложенные папки).
+- `notifyChildrenChanged` не вызывается: открытый список обновляется по TTL кэша (30–60 с).
