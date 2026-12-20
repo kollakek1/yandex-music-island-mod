@@ -60,8 +60,16 @@
 - `vivomusicmix_local_list` — пустой список.
 - `yandex_island_playlists` → папки `island:playlist:<owner>:<kind>` → треки
   `island:track:<trackId>`.
-- `island:track:<id>` и `ytrack:<id>` в `onAddMediaItems` запускают
-  `https://music.yandex.ru/track/<id>` через явный `UrlActivity`.
+- Клик по треку в списке (`onAddMediaItems`) обрабатывается нативно, без запуска activity:
+  - элемент текущей очереди (`Playlist`) → поиск индекса в `nwm`-таймлайне и
+    `xls.d0(index, TIME_UNSET)` + `xls.L(true)` (`SetQueuePositionCommand` + `PlayCommand`);
+  - `island:track:<id>` из «Мне нравится»/плейлиста → если трек уже в очереди, seek по индексу;
+    иначе запуск очереди через штатный playback control (`kr0(m67(owner, kind), false)` →
+    `ezj(q3n, kr0, null, 7)` → `vca0.w(q3n.c, ...)`), затем ожидание появления `trackId` в
+    таймлайне и seek/play;
+  - `island:playlist:<owner>:<kind>` → запуск очереди плейлиста тем же путём;
+  - deeplink `https://music.yandex.ru/track/<id>` через `UrlActivity` (`ytrack:`/`island:track:`
+    без контекста) остался только резервным fallback (в фоне Android 17 может блокироваться BAL).
 
 Сетевые списки отдаются асинхронно (`a100.o()` + executor), чтобы не блокировать Media3Looper.
 

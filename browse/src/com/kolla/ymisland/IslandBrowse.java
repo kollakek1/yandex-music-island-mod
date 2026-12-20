@@ -4,6 +4,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -139,7 +141,36 @@ public final class IslandBrowse {
     private static final ConcurrentHashMap<String, CacheEntry> CACHE = new ConcurrentHashMap<String, CacheEntry>();
     private static final ConcurrentHashMap<String, TrackInfo> TRACKS = new ConcurrentHashMap<String, TrackInfo>();
     private static final ConcurrentHashMap<String, PlaylistInfo> PLAYLIST_META = new ConcurrentHashMap<String, PlaylistInfo>();
+    private static final ConcurrentHashMap<String, TrackContext> TRACK_CONTEXT = new ConcurrentHashMap<String, TrackContext>();
     private static final Set<String> LOGGED_CALLERS = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+
+    /** Playlist (owner + kind) that produced a track mediaId; used to start its native Yandex queue. */
+    private static final class TrackContext {
+        final String owner;
+        final String kind;
+
+        TrackContext(String owner, String kind) {
+            this.owner = owner == null ? "" : owner;
+            this.kind = kind == null ? "" : kind;
+        }
+    }
+
+    private static void rememberTrackContext(String trackId, String owner, String kind) {
+        try {
+            if (trackId == null || trackId.isEmpty() || owner == null || owner.isEmpty() || kind == null || kind.isEmpty()) return;
+            if (TRACK_CONTEXT.size() > MAX_TRACK_CACHE) TRACK_CONTEXT.clear();
+            TRACK_CONTEXT.put(trackId, new TrackContext(owner, kind));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static TrackContext trackContext(String trackId) {
+        try {
+            return trackId == null || trackId.isEmpty() ? null : TRACK_CONTEXT.get(trackId);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
 
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor(new ThreadFactory() {
         @Override
@@ -161,6 +192,7 @@ public final class IslandBrowse {
             CACHE.clear();
             TRACKS.clear();
             PLAYLIST_META.clear();
+            TRACK_CONTEXT.clear();
             rootZvmCache = null;
         } catch (Throwable ignored) {
         }
@@ -350,37 +382,57 @@ public final class IslandBrowse {
             String pkg = callerPackage(u0n);
             boolean vivo = isVivoCaller(pkg);
             noteCaller("onAddMediaItems", pkg, vivo);
+            final Object w = twm != null ? twm : session();
 
             if (mediaId.startsWith(TRACK_PREFIX)) {
-                String trackId = cleanTrackId(mediaId.substring(TRACK_PREFIX.length()));
+                final String trackId = cleanTrackId(mediaId.substring(TRACK_PREFIX.length()));
                 if (trackId.isEmpty()) return null;
-                Context ctx = obtainContext(twm);
-                if (ctx == null) return null;
-                launchTrack(ctx, trackId);
+                // 1) Track already in the current Yandex queue: seek + play natively (no deeplink/BAL).
+                final int idxExisting = findQueueIndexByTrackId(w, trackId);
+                if (idxExisting >= 0 && playQueueIndex(w, idxExisting)) {
+                    logI("onAddMediaItems: native seek in current queue track=" + trackId + " index=" + idxExisting);
+                    return ldaC(new ArrayList<Object>());
+                }
+                // 2) Start the native Yandex playlist/favorites queue and seek to the clicked track.
+                final TrackContext tc = trackContext(trackId);
+                if (tc != null) {
+                    logI("onAddMediaItems: native playlist launch " + tc.owner + ":" + tc.kind + " track=" + trackId);
+                    EXECUTOR.execute(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                playTrackFromPlaylist(w, tc.owner, tc.kind, trackId);
+                            } catch (Throwable t) {
+                                logError("onAddMediaItems/playTrack", t);
+                            }
+                        }
+                    });
+                    return ldaC(new ArrayList<Object>());
+                }
+                // 3) Last resort: deeplink (may be blocked by background activity launch restrictions).
+                Context ctx = obtainContext(w);
+                if (ctx != null) launchTrack(ctx, trackId);
                 return ldaC(new ArrayList<Object>());
             }
             if (mediaId.startsWith(BRIDGE_TRACK_PREFIX)) {
                 String trackId = cleanTrackId(mediaId.substring(BRIDGE_TRACK_PREFIX.length()));
                 if (trackId.isEmpty()) return null;
-                Context ctx = obtainContext(twm);
+                Context ctx = obtainContext(w);
                 if (ctx == null) return null;
                 launchTrack(ctx, trackId);
                 return ldaC(new ArrayList<Object>());
             }
             if (mediaId.startsWith(PLAYLIST_PREFIX)) {
-                // Клик по папке-плейлисту (если хост всё же прислал её в onAddMediaItems):
-                // играем первый трек плейлиста, асинхронно (не блокируем Media3Looper).
                 final String[] ok = parsePlaylistId(mediaId);
                 if (ok == null) return null;
-                final Context ctx = obtainContext(twm);
-                if (ctx == null) return null;
-                final String token = patchToken();
+                final String owner = ok[0];
+                final String kind = ok[1];
+                logI("onAddMediaItems: native playlist folder launch " + owner + ":" + kind);
                 EXECUTOR.execute(new Runnable() {
                     @Override
                     public void run() {
                         try {
-                            String first = firstTrackIdOfPlaylist(token, ok[0], ok[1]);
-                            if (!first.isEmpty()) launchTrack(ctx, first);
+                            launchPlaylistQueue(w, owner, kind);
                         } catch (Throwable t) {
                             logError("onAddMediaItems/playlist", t);
                         }
@@ -389,16 +441,37 @@ public final class IslandBrowse {
                 return ldaC(new ArrayList<Object>());
             }
             if (vivo) {
-                // Элементы очереди из vivomusicmix_current_list: mediaId синтетический ("1","2",…)
-                // либо нативный Яндекса. Ищем настоящий trackId по текущему таймлайну/очереди.
+                // Playlist tab (vivomusicmix_current_list): items carry the queue's own mediaId.
+                int idx = findQueueIndexByMediaId(w, mediaId);
                 String trackId = trackIdForQueueMediaId(mediaId);
-                if ((trackId == null || trackId.isEmpty()) && !isShortSyntheticId(mediaId)) {
-                    trackId = extractTrackIdFromString(mediaId);
+                if (idx < 0 && trackId != null && !trackId.isEmpty()) {
+                    idx = findQueueIndexByTrackId(w, trackId);
                 }
-                if (trackId == null || trackId.isEmpty()) return null;
-                Context ctx = obtainContext(twm);
-                if (ctx == null) return null;
-                launchTrack(ctx, trackId);
+                if (idx >= 0 && playQueueIndex(w, idx)) {
+                    logI("onAddMediaItems: native seek in current queue mediaId=" + mediaId + " index=" + idx);
+                    return ldaC(new ArrayList<Object>());
+                }
+                if (trackId == null) trackId = "";
+                if (!trackId.isEmpty()) {
+                    final String tid = trackId;
+                    final TrackContext tc = trackContext(tid);
+                    if (tc != null) {
+                        logI("onAddMediaItems: native playlist launch " + tc.owner + ":" + tc.kind + " track=" + tid);
+                        EXECUTOR.execute(new Runnable() {
+                            @Override
+                            public void run() {
+                                try {
+                                    playTrackFromPlaylist(w, tc.owner, tc.kind, tid);
+                                } catch (Throwable t) {
+                                    logError("onAddMediaItems/queueTrack", t);
+                                }
+                            }
+                        });
+                        return ldaC(new ArrayList<Object>());
+                    }
+                    Context ctx = obtainContext(w);
+                    if (ctx != null) launchTrack(ctx, tid);
+                }
                 return ldaC(new ArrayList<Object>());
             }
             return null;
@@ -409,8 +482,6 @@ public final class IslandBrowse {
     }
 
     // ============================================================================================
-    //  Загрузчики списков (выполняются в фоновом executor-е)
-    // ============================================================================================
 
     private interface Loader {
         /** Возвращает список готовых zvm; {@code null} — ошибка/сеть (будет негативный кэш). */
@@ -420,12 +491,14 @@ public final class IslandBrowse {
     private static List<Object> loadLikedZvm(String token) {
         List<TrackInfo> tracks = fetchLikedTracks(token);
         if (tracks == null) return null;
+        String uid = resolveUid(token);
         List<Object> out = new ArrayList<Object>();
         Set<String> seen = new HashSet<String>();
         for (int i = 0; i < tracks.size() && out.size() < MAX_CHILDREN; i++) {
             TrackInfo t = tracks.get(i);
             if (t == null || t.id.isEmpty() || !seen.add(t.id)) continue;
             rememberTrack(t);
+            rememberTrackContext(t.id, uid, "3");
             Object z = trackZvm(t, true);
             if (z != null) out.add(z);
         }
@@ -457,6 +530,7 @@ public final class IslandBrowse {
             TrackInfo t = tracks.get(i);
             if (t == null || t.id.isEmpty() || !seen.add(t.id)) continue;
             rememberTrack(t);
+            rememberTrackContext(t.id, owner, kind);
             Object z = trackZvm(t, false);
             if (z != null) out.add(z);
         }
@@ -1595,6 +1669,215 @@ public final class IslandBrowse {
     //  Запуск воспроизведения (deeplink в UrlActivity)
     // ============================================================================================
 
+    // ------------------------------------------------------------------ native Yandex playback helpers
+
+    private static final long TIME_UNSET_MS = -9223372036854775807L;
+
+    private static Object playerOf(Object twm) {
+        if (twm == null) return null;
+        try {
+            return twm.getClass().getMethod("f").invoke(twm);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static Object timelineOf(Object player) {
+        if (player == null) return null;
+        try {
+            return player.getClass().getMethod("W").invoke(player);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static Object windowZvm(Object timeline, Class<?> v040c, Method mM, int index) throws Exception {
+        Object window = v040c.getConstructor().newInstance();
+        mM.invoke(timeline, Integer.valueOf(index), window, Long.valueOf(0L));
+        return v040c.getField("b").get(window);
+    }
+
+    private static int timelineSize(Object timeline) {
+        if (timeline == null) return 0;
+        try {
+            Object n = timeline.getClass().getMethod("h").invoke(timeline);
+            return n instanceof Integer ? ((Integer) n).intValue() : 0;
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    private static int findQueueIndexByMediaId(Object twm, String mediaId) {
+        if (twm == null || mediaId == null || mediaId.isEmpty()) return -1;
+        try {
+            Object player = playerOf(twm);
+            Object timeline = timelineOf(player);
+            if (timeline == null) return -1;
+            Class<?> v040c = cls("v040");
+            Method hM = timeline.getClass().getMethod("h");
+            Method mM = timeline.getClass().getMethod("m", int.class, v040c, long.class);
+            Object nObj = hM.invoke(timeline);
+            int n = nObj instanceof Integer ? ((Integer) nObj).intValue() : 0;
+            if (n > 2000) n = 2000;
+            for (int i = 0; i < n; i++) {
+                try {
+                    Object z = windowZvm(timeline, v040c, mM, i);
+                    if (z != null && mediaId.equals(getField(z, "a"))) return i;
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable t) {
+            logError("findQueueIndexByMediaId", t);
+        }
+        return -1;
+    }
+
+    private static int findQueueIndexByTrackId(Object twm, String trackId) {
+        if (twm == null || trackId == null || trackId.isEmpty()) return -1;
+        try {
+            Object player = playerOf(twm);
+            Object timeline = timelineOf(player);
+            if (timeline == null) return -1;
+            int n = timelineSize(timeline);
+            if (n > 2000) n = 2000;
+            for (int i = 0; i < n; i++) {
+                try {
+                    String tid = queueTrackId(timeline, i);
+                    if (trackId.equals(tid)) return i;
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable t) {
+            logError("findQueueIndexByTrackId", t);
+        }
+        return -1;
+    }
+
+    /**
+     * Native track switch inside the current Yandex queue: xls.d0(index, TIME_UNSET) sends
+     * SetQueuePositionCommand, xls.L(true) sends PlayCommand. No activity launch, no BAL.
+     */
+    private static boolean playQueueIndex(final Object twm, final int index) {
+        if (twm == null || index < 0) return false;
+        try {
+            Object player = playerOf(twm);
+            if (player == null) return false;
+            Object timeline = timelineOf(player);
+            int n = timelineSize(timeline);
+            if (index >= n) return false;
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                final boolean[] ok = new boolean[1];
+                final Object mLock = new Object();
+                // Post to the main looper: Media3/lns player methods should be called from the app thread.
+                boolean posted = new Handler(Looper.getMainLooper()).post(new Runnable() {
+                    @Override
+                    public void run() {
+                        boolean r = playQueueIndexOnMain(twm, index);
+                        synchronized (mLock) {
+                            ok[0] = r;
+                            mLock.notifyAll();
+                        }
+                    }
+                });
+                if (posted) {
+                    // Do not block long; the command is queued on the main thread.
+                    synchronized (mLock) {
+                        try {
+                            mLock.wait(800L);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                }
+                return posted;
+            }
+            return playQueueIndexOnMain(twm, index);
+        } catch (Throwable t) {
+            logError("playQueueIndex", t);
+            return false;
+        }
+    }
+
+    private static boolean playQueueIndexOnMain(Object twm, int index) {
+        try {
+            Object player = playerOf(twm);
+            if (player == null) return false;
+            Object timeline = timelineOf(player);
+            int n = timelineSize(timeline);
+            if (index >= n) return false;
+            player.getClass().getMethod("d0", int.class, long.class)
+                    .invoke(player, Integer.valueOf(index), Long.valueOf(TIME_UNSET_MS));
+            player.getClass().getMethod("L", boolean.class).invoke(player, Boolean.TRUE);
+            logI("playQueueIndexOnMain: index=" + index);
+            return true;
+        } catch (Throwable t) {
+            logError("playQueueIndexOnMain", t);
+            return false;
+        }
+    }
+
+    /**
+     * Starts an Android Auto style Yandex queue for playlist owner/kind without any UI:
+     * builds kr0(m67(owner, kind), false) and launches ezj(q3n, kr0, null, 7) via vca0.w on q3n.c.
+     */
+    private static boolean launchPlaylistQueue(Object twm, String owner, String kind) {
+        if (owner == null || owner.isEmpty() || kind == null || kind.isEmpty()) return false;
+        try {
+            Object w = twm != null ? twm : session();
+            if (w == null) return false;
+            Object exm = getField(w, "a"); // twm.a = exm
+            Object qwm = exm != null ? getField(exm, "H") : null; // exm.H = qwm
+            Object q3n = qwm != null ? getField(qwm, "b") : null; // qwm.b = q3n
+            if (q3n == null) return false;
+            Class<?> m67c = cls("m67");
+            Object m67 = m67c.getConstructor(String.class, String.class).newInstance(owner, kind);
+            Object kr0 = cls("kr0").getConstructor(m67c, boolean.class).newInstance(m67, Boolean.FALSE);
+            Object ezj = cls("ezj").getConstructor(Object.class, Object.class, cls("kotlin.coroutines.Continuation"), byte.class)
+                    .newInstance(q3n, kr0, null, Byte.valueOf((byte) 7));
+            Object scope = getField(q3n, "c"); // jr8 (CoroutineScope)
+            Method launch = cls("vca0").getMethod("w", cls("f09"), cls("kotlin.coroutines.CoroutineContext"), cls("j09"),
+                    cls("kotlin.jvm.functions.Function2"), int.class);
+            launch.invoke(null, scope, null, null, ezj, Integer.valueOf(3));
+            logI("launchPlaylistQueue: started native queue " + owner + ":" + kind);
+            return true;
+        } catch (Throwable t) {
+            logError("launchPlaylistQueue", t);
+            return false;
+        }
+    }
+
+    private static boolean playTrackFromPlaylist(Object twm, String owner, String kind, String trackId) {
+        if (trackId == null || trackId.isEmpty()) return false;
+        int idx = findQueueIndexByTrackId(twm, trackId);
+        if (idx >= 0 && playQueueIndex(twm, idx)) {
+            logI("playTrackFromPlaylist: seek existing queue track=" + trackId + " index=" + idx);
+            return true;
+        }
+        if (!launchPlaylistQueue(twm, owner, kind)) {
+            Context ctx = obtainContext(twm);
+            if (ctx != null) launchTrack(ctx, trackId);
+            return false;
+        }
+        for (int attempt = 0; attempt < 150; attempt++) {
+            try {
+                Thread.sleep(120L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+            idx = findQueueIndexByTrackId(twm, trackId);
+            if (idx >= 0 && playQueueIndex(twm, idx)) {
+                logI("playTrackFromPlaylist: queue " + owner + ":" + kind + " loaded, seek track=" + trackId + " index=" + idx);
+                return true;
+            }
+        }
+        logW("playTrackFromPlaylist: timeout playlist=" + owner + ":" + kind + " track=" + trackId);
+        // Last-resort fallback (may be blocked by BAL when the app is in background).
+        Context ctx = obtainContext(twm);
+        if (ctx != null) launchTrack(ctx, trackId);
+        return false;
+    }
+
     private static Context obtainContext(Object twm) {
         try {
             Context c = patchContext();
@@ -1787,7 +2070,13 @@ public final class IslandBrowse {
 
     private static void logError(String where, Throwable t) {
         try {
-            Log.e(TAG, where + ": " + t.getClass().getSimpleName() + ": " + t.getMessage());
+            Throwable c = t;
+            int guard = 0;
+            while (c instanceof java.lang.reflect.InvocationTargetException && ((java.lang.reflect.InvocationTargetException) c).getCause() != null && guard < 8) {
+                c = ((java.lang.reflect.InvocationTargetException) c).getCause();
+                guard++;
+            }
+            Log.e(TAG, where + ": " + c.getClass().getSimpleName() + ": " + c.getMessage());
         } catch (Throwable ignored) {
         }
     }

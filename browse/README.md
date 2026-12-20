@@ -198,26 +198,29 @@ HTTP: `HttpURLConnection`, connect 1800 мс, read 2800 мс, заголовки
 и наши `island:*` он не резолвит (вернёт пустой список). Штатный плеер-адаптер сессии `lns` — no-op
 (`lns.p0` только логирует), реальное воспроизведение запускает сам Яндекс.
 
-Реализация в `onAddMediaItems`:
+Реализация в `onAddMediaItems` (нативное переключение без запуска activity и без BAL):
 1. Берётся mediaId первого элемента списка.
-2. `island:track:<id>` (и совместимый `ytrack:<id>`) → `launchTrack(ctx, id)` и возврат `lda.C(new ArrayList())`.
-3. `island:playlist:<owner>:<kind>` → асинхронно (executor) берётся первый трек (кэш или `fetchPlaylistTracks`)
-   → `launchTrack`; возврат `lda.C(new ArrayList())`.
-4. Для не-allowlist вызывающего (`vivo`): элементы очереди — `trackIdForQueueMediaId(mediaId)`:
-   - сверяет mediaId с текущим `nwm`-таймлайном (`m(i, v040, 0).b.a`) и/или `lns.L0()`;
-   - настоящий trackId берётся из модели очереди: `nwm.e` (`z0b0`) → `z0b0.c` (`awm`) → `awm.f[i]` (`u8s`)
-     → `u8s.a()` (`ru.yandex.music.data.audio.Track`) → `Track.a`;
-   - если не нашли, но mediaId не короткий синтетический (`\d{1,4}`) — `extractTrackIdFromString`
-     (`track_playable_base_prefix_(\d+)` → `\d{4,}` → `(\d{5,})`).
-   → `launchTrack` + `lda.C(new ArrayList())`.
-5. Иначе `null` → оригинальный `v7j.w` (Android Auto и штатные id не затронуты).
+2. Для не-allowlist вызывающего (`vivo`) элементы **текущей очереди** (`Playlist`):
+   - mediaId сверяется с текущим `nwm`-таймлайном (`m(i, v040, 0).b.a`), при необходимости ищется по
+     `trackIdForQueueMediaId` → `queueTrackId` (`nwm.e` → `z0b0.c` (`awm`) → `awm.f[i]` (`u8s`) →
+     `u8s.a()` (`Track`) → `Track.a`);
+   - вызывается `xls.d0(index, TIME_UNSET)` (`SetQueuePositionCommand`) и `xls.L(true)` (`PlayCommand`)
+     — плеер Яндекса сам переключает трек; из фонового потока вызов переносится на main looper.
+3. `island:track:<id>` (треки «Мне нравится» и плейлистов):
+   - при построении списков `IslandBrowse` запоминает контекст трека `owner:kind`
+     (`TRACK_CONTEXT`; для «Мне нравится» — `uid:3`);
+   - если трек уже есть в текущей очереди — сразу seek+play по индексу;
+   - иначе в executor запускается штатный playback control Яндекса: `kr0(m67(owner, kind), false)` →
+     `ezj(q3n, kr0, null, 7)` → `vca0.w(q3n.c, ...)` (тот же путь, что у Android Auto), затем
+     ожидание появления `trackId` в таймлайне (до ~12 с) и seek+play на нужный индекс.
+4. `island:playlist:<owner>:<kind>` → запуск очереди плейлиста тем же `kr0`/`ezj`/`vca0.w`.
+5. `ytrack:<id>` и `island:track:<id>` без известного контекста → резервный `launchTrack` (deeplink).
+6. Иначе `null` → оригинальный `v7j.w` (Android Auto и штатные id не затронуты).
 
-`launchTrack`: `Intent(ACTION_VIEW, https://music.yandex.ru/track/<id>)`, явный компонент
-`ru.yandex.music.url.ui.UrlActivity` (singleTask, translucent, exported; после переименования пакета
-компонент остаётся `com.kugou.android/ru.yandex.music.url.ui.UrlActivity`), `FLAG_ACTIVITY_NEW_TASK`;
-fallback — неявный интент с `setPackage(ctx.getPackageName())`. `Context` берётся из
-`IslandPatch.getAppContext()`, fallback `twm.a` (`exm`) → поле `f` (`androidx.media3.session.j.f`).
-Это тот же приём, что в bridge-версии (`https://music.yandex.ru/track/<id>` → UrlActivity запускает трек).
+`launchTrack` (fallback): `Intent(ACTION_VIEW, https://music.yandex.ru/track/<id>)`, явный компонент
+`ru.yandex.music.url.ui.UrlActivity`, `FLAG_ACTIVITY_NEW_TASK`; fallback — неявный интент с
+`setPackage(ctx.getPackageName())`. На Android 17 в фоне запуск activity может блокироваться BAL,
+поэтому основной путь — нативный playback control.
 
 ---
 
@@ -229,9 +232,9 @@ fallback — неявный интент с `setPackage(ctx.getPackageName())`. 
 - **`vivomusicmix_local_list`** пуст (штатные `DOWNLOADED_*`/`i03` и история не подключены).
 - **Пагинация**: `page`/`pageSize` игнорируются (в `exm.H` приходит только одно int-значение; Яндекс в `zrz`
   её тоже игнорирует). Отдаётся до 500 элементов; при `page > 0` хост получит тот же полный список.
-- **Клик**: не нативный резолвер `v7j`/`cz2`, а deeplink в `UrlActivity` — Яндекс сам открывает/играет трек,
-  контекст очереди может смениться (например, трек заиграет отдельно, а не позицией в текущей очереди).
-  Для плейлиста-папки играется первый трек. Для очереди переход по `island:track`-подобному deeplink.
+- **Клик**: нативный seek по текущей очереди и нативный запуск очереди плейлиста/«Мне нравится» через
+  playback control Яндекса; deeplink `UrlActivity` остался только резервным fallback. После запуска
+  очереди плейлиста переход на выбранный трек занимает до нескольких секунд (ожидание загрузки очереди).
 - Рейтинг/лайк в списке «Мне нравится» всегда `HeartRating(true)`; для треков плейлистов — из
   `liked`/`likeState` ответа API (если API не отдаёт — neutral).
 - Токен зависи́т от helper-а (`b14` → `onAuthHeader`): до первого авторизованного запроса приложения

@@ -56,8 +56,11 @@ action `com.vivo.musicwidgetmix.support.service` (на нём же работа�
   Яндекс API (с OAuth-токеном) → LRCLIB → Musixmatch → NetEase; отправка при смене трека, после
   загрузки и повтор каждые ≥25 с.
 - **Списки**: в панели атомного плеера вкладки `Playlist` (текущая очередь), `Favorites list`
-  («Мне нравится» из API Яндекса), `Download list` (пока пусто). Тап по треку запускает его через
-  deeplink `UrlActivity`.
+  («Мне нравится» из API Яндекса), `Download list` (пока пусто). Тап по треку переключает
+  воспроизведение нативно, без открытия activity: для текущей очереди — `seekTo(index)` + play
+  через внутренний плеер Яндекса, для «Мне нравится»/плейлистов — запуск очереди через штатный
+  playback control Яндекса (`kr0`/`ezj` → `vca0.w`) с последующим переходом на выбранный трек.
+  Deeplink `UrlActivity` остался только как резервный fallback.
 - **Пользовательские плейлисты**: в browse-дереве `yandex_music_root` есть папка «Плейлисты» →
   `island:playlist:<owner>:<kind>` → треки (используется, если UI OriginOS умеет показывать
   вложенные папки browse-дерева).
@@ -123,8 +126,9 @@ GitHub Actions workflow [`.github/workflows/check-rustore.yml`](.github/workflow
   рейтинг `hxm.j=hxm.i`), `twm.<init>` (захват сессии и тикер 750 мс: перехват трека/метаданных,
   загрузка LRC, `twm.n(Bundle)` → `setSessionExtras`), `b14` (перехват OAuth-токена).
 - **`IslandBrowse`** — хуки `qwm.b/e/c` (`onGetLibraryRoot`, `onGetItem`, `onAddMediaItems`) и
-  `exm.H/J` (`onGetChildren`, `onSubscribe`); API Яндекса для «Мне нравится»/плейлистов/треков,
-  deeplink-запуск треков через `UrlActivity`.
+  `exm.H/J` (`onGetChildren`, `onSubscribe`); API Яндекса для «Мне нравится»/плейлистов/треков;
+  нативное переключение треков в списках через внутренний playback control Яндекса
+  (`xls.d0/L` для текущей очереди, `kr0`/`ezj`/`vca0.w` для плейлистов и «Мне нравится»).
 - **Legacy-гейты Media3** — vivo подключается к `MediaLibraryService` как к legacy
   `MediaBrowserService` (`hqm/gqm` → `zwm.e/f/g`). До вызова наших колбэков Media3 проверяет
   session-команды `50000/50001/50003/50004`; для `com.vivo.musicwidgetmix` их нет, поэтому без
@@ -185,8 +189,6 @@ version.json                          последняя обработанна�
   browse-дереве (`yandex_music_root`), если хост умеет открывать вложенные папки.
 - `notifyChildrenChanged` не вызывается: уже открытый список может не обновиться сразу после
   лайка (TTL кэша 30 с для «Мне нравится», 60 с для плейлистов).
-- Клик по треку в списке запускает его через deeplink `UrlActivity` (контекст очереди может
-  смениться).
 - Патчи привязаны к версии `2026.12.2` (`versionCode 24026621`); после обновления Яндекс Музыки
   имена обфускации могут измениться — автосборка упадёт с issue, патчи нужно будет актуализировать.
 - Пакет `com.apple.android.music` конфликтует с настоящим Apple Music / MiniPlayer 2.0.
