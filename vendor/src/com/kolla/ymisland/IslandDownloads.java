@@ -8,8 +8,10 @@ import android.net.Uri;
 import android.util.Log;
 
 import java.io.File;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -50,6 +52,11 @@ public final class IslandDownloads {
         public String coverUrl = "";
         public long durationMs;
         public boolean liked;
+        // Доп. поля для сборки настоящего Track (нативная очередь):
+        public List<String> artists = new ArrayList<String>();
+        public List<String> artistIds = new ArrayList<String>();
+        public String albumId = "";
+        public String coverRaw = "";
     }
 
     private static final class CacheEntry {
@@ -207,22 +214,25 @@ public final class IslandDownloads {
         }
 
         List<Item> downloaded = listDownloaded();
-        List<String> ids = new ArrayList<String>();
+        List<Item> items = new ArrayList<Item>();
         int position = -1;
         if (downloaded != null) {
-            for (int i = 0; i < downloaded.size() && ids.size() < MAX_ITEMS; i++) {
+            for (int i = 0; i < downloaded.size() && items.size() < MAX_ITEMS; i++) {
                 Item it = downloaded.get(i);
                 if (it == null) continue;
                 String tid = cleanId(it.trackId);
                 if (tid.isEmpty()) continue;
-                if (tid.equals(trackId) && position < 0) position = ids.size();
-                ids.add(tid);
+                if (tid.equals(trackId) && position < 0) position = items.size();
+                items.add(it);
             }
         }
         if (position < 0) {
             // Трек не нашёлся в кэше списка (например, только что докачан) — очередь из одного.
-            ids.clear();
-            ids.add(trackId);
+            Item one = new Item();
+            one.trackId = trackId;
+            one.title = "Аудиозапись";
+            items.clear();
+            items.add(one);
             position = 0;
         }
 
@@ -230,16 +240,57 @@ public final class IslandDownloads {
         if (cl == null) cl = ClassLoader.getSystemClassLoader();
         Class<?> trackCls = Class.forName("ru.yandex.music.data.audio.Track", true, cl);
         Class<?> wr40Cls = Class.forName("wr40", true, cl);
-        Method makeTrack = wr40Cls.getMethod("e", int.class, String.class);
-        List<Object> tracks = new ArrayList<Object>(ids.size());
-        for (int i = 0; i < ids.size(); i++) {
-            Object track = makeTrack.invoke(null, Integer.valueOf(0), ids.get(i));
+        Method makeDummy = wr40Cls.getMethod("e", int.class, String.class);
+        Class<?> albumTrackCls = Class.forName("ru.yandex.music.data.audio.AlbumTrack", true, cl);
+        Constructor<?> trackCtor = null;
+        try {
+            for (Constructor<?> ctor : trackCls.getDeclaredConstructors()) {
+                Class<?>[] pt = ctor.getParameterTypes();
+                if (pt.length == 43 && pt[0] == String.class && pt[3] == albumTrackCls
+                        && pt[4] == long.class && pt[41] == List.class
+                        && pt[42].getName().endsWith("AlbumDomainItem")) {
+                    trackCtor = ctor;
+                    break;
+                }
+            }
+            if (trackCtor != null) {
+                try {
+                    trackCtor.setAccessible(true);
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "native: Track ctor lookup failed: " + t);
+        }
+
+        List<Object> tracks = new ArrayList<Object>(items.size());
+        for (int i = 0; i < items.size(); i++) {
+            Item it = items.get(i);
+            String tid = cleanId(it.trackId);
+            if (tid.isEmpty()) continue;
+            Object track = null;
+            if (trackCtor != null) {
+                try {
+                    track = buildRealTrack(cl, trackCtor, albumTrackCls, makeDummy, it, tid);
+                } catch (Throwable t) {
+                    Log.w(TAG, "native: buildRealTrack failed for " + tid + ": " + t);
+                }
+            }
+            if (track == null) {
+                // Fallback: хотя бы валидный Track, чтобы очередь запустилась.
+                try {
+                    track = makeDummy.invoke(null, Integer.valueOf(0), tid);
+                } catch (Throwable t) {
+                    Log.w(TAG, "native: wr40.e failed for " + tid + ": " + t);
+                }
+            }
             if (track == null || !trackCls.isInstance(track)) {
-                Log.w(TAG, "native: wr40.e returned no Track for " + ids.get(i));
+                Log.w(TAG, "native: no Track for " + tid);
                 return false;
             }
             tracks.add(track);
         }
+        if (tracks.isEmpty()) return false;
 
         // lr0 = TrackQueueAndroidAutoMediaId(position, List<Track>, isDownloaded=true)
         Object lr0 = Class.forName("lr0", true, cl)
@@ -258,8 +309,142 @@ public final class IslandDownloads {
                 Class.forName("kotlin.jvm.functions.Function2", false, cl),
                 int.class);
         launch.invoke(null, scope, null, null, ezj, Integer.valueOf(3));
-        Log.i(TAG, "native: dispatched downloaded queue position=" + position + " size=" + ids.size());
+        Log.i(TAG, "native: dispatched downloaded queue position=" + position + " size=" + tracks.size());
         return true;
+    }
+
+    /**
+     * Собирает настоящий ru.yandex.music.data.audio.Track из метаданных локальной БД
+     * (название, исполнители, альбом, длительность, обложка) — чтобы и OriginPlayer, и само
+     * приложение показывали реальные данные, а не заглушку wr40.e ("Track <id>" / "Album").
+     */
+    private static Object buildRealTrack(ClassLoader cl, Constructor<?> trackCtor, Class<?> albumTrackCls,
+                                         Method makeDummy, Item item, String tid) throws Exception {
+        Object dummy = makeDummy.invoke(null, Integer.valueOf(0), tid);
+        if (dummy == null) return null;
+        Object dummyAlbumTrack = getField(dummy, "d");
+        String albumType = "";
+        if (dummyAlbumTrack != null) {
+            Object b = getField(dummyAlbumTrack, "b");
+            if (b instanceof String) albumType = (String) b;
+        }
+        if (albumType == null || albumType.isEmpty()) albumType = "common";
+
+        Class<?> coverPathCls = Class.forName("ru.yandex.music.data.stores.CoverPath", true, cl);
+        Object coverNone = coverPathCls.getMethod("none").invoke(null);
+        Object cover = coverNone;
+        if (item.coverRaw != null && !item.coverRaw.isEmpty()) {
+            try {
+                Object cp = Class.forName("b97", true, cl).getMethod("a", String.class)
+                        .invoke(null, item.coverRaw);
+                if (cp != null && coverPathCls.isInstance(cp)) cover = cp;
+            } catch (Throwable ignored) {
+            }
+        }
+
+        String albumId = item.albumId == null ? "" : item.albumId.trim();
+        if (albumId.isEmpty()) albumId = "0";
+        String albumTitle = item.album == null ? "" : item.album;
+        if (albumTitle.isEmpty()) albumTitle = "Альбом";
+        Object albumTrack;
+        try {
+            albumTrack = albumTrackCls
+                    .getConstructor(String.class, String.class, String.class, String.class,
+                            int.class, int.class, boolean.class, String.class)
+                    .newInstance(albumId, albumType, tid, albumTitle, Integer.valueOf(1), Integer.valueOf(1),
+                            Boolean.FALSE, tid + "-" + albumId);
+        } catch (Throwable t) {
+            albumTrack = dummyAlbumTrack;
+        }
+        if (albumTrack == null) return null;
+
+        List<Object> artists = new ArrayList<Object>();
+        Class<?> baseArtistCls = Class.forName("ru.yandex.music.data.audio.BaseArtist", true, cl);
+        Constructor<?> baseArtistCtor = baseArtistCls.getConstructor(
+                String.class, String.class, String.class, String.class,
+                List.class, List.class, coverPathCls, coverPathCls);
+        if (item.artists != null) {
+            for (int i = 0; i < item.artists.size(); i++) {
+                String name = item.artists.get(i);
+                if (name == null || name.trim().isEmpty()) continue;
+                name = name.trim();
+                String aid = (item.artistIds != null && i < item.artistIds.size()) ? item.artistIds.get(i) : "";
+                if (aid == null || aid.trim().isEmpty()) aid = name;
+                try {
+                    artists.add(baseArtistCtor.newInstance(aid, name, name.toUpperCase(),
+                            null, null, Collections.emptyList(), coverNone, coverNone));
+                } catch (Throwable t) {
+                    Log.w(TAG, "buildRealTrack: BaseArtist failed: " + t);
+                }
+            }
+        }
+        if (artists.isEmpty()) {
+            Object dummyArtists = getField(dummy, "f");
+            if (dummyArtists instanceof List) artists.addAll((List<?>) dummyArtists);
+        }
+
+        Class<?> availableTypeCls = Class.forName("ru.yandex.music.data.audio.AvailableType", true, cl);
+        Object availableType = availableTypeCls.getField("b").get(null);
+        Class<?> ro60Cls = Class.forName("ro60", true, cl);
+        Object ro60None = ro60Cls.getField("NONE").get(null);
+
+        Object domainItem = null;
+        try {
+            domainItem = Class.forName("c20", true, cl).getMethod("e", albumTrackCls)
+                    .invoke(null, albumTrack);
+        } catch (Throwable ignored) {
+        }
+
+        String title = item.title == null ? "" : item.title.trim();
+        if (title.isEmpty()) title = "Аудиозапись";
+        long durationMs = item.durationMs > 0 ? item.durationMs : 0L;
+
+        Object[] args = new Object[]{
+                tid,                    // 1 a: id
+                null,                   // 2 b: realId
+                title,                  // 3 c: title
+                albumTrack,             // 4 d: AlbumTrack
+                Long.valueOf(durationMs), // 5 e: durationMs
+                artists,                // 6 f: List<BaseArtist>
+                null,                   // 7 g: trackSource
+                null,                   // 8 h: ugcArtistName
+                Boolean.FALSE,          // 9 i: explicit
+                availableType,          // 10 j: AvailableType
+                Boolean.FALSE,          // 11 k: rememberPosition
+                ro60None,               // 12 l: ro60
+                Boolean.FALSE,          // 13 m: lyricsAvailable
+                null,                   // 14 n: LyricsInfo
+                cover,                  // 15 o: CoverPath (album/track cover)
+                null,                   // 16 p: type
+                null,                   // 17 q: episodeType
+                null,                   // 18 r: version
+                null,                   // 19 s: Album
+                null,                   // 20 t: album artists
+                null,                   // 21 u: PlaylistTrack
+                cover,                  // 22 v: CoverPath (track cover)
+                null,                   // 23 w: cutout CoverPath
+                null,                   // 24 x: Date
+                null,                   // 25 y: playerId
+                null,                   // 26 z: shortDescription
+                Boolean.FALSE,          // 27 A: isSuitableForChildren
+                null,                   // 28 B: TrackLoudness
+                Collections.emptyList(),// 29 C: disclaimers
+                null,                   // 30 D: TrackFade
+                null,                   // 31 E: TrackFade
+                Collections.emptyList(),// 32 F: availableForOptions
+                Boolean.FALSE,          // 33 G: availableForPremiumUsers
+                Collections.emptyMap(), // 34 H: colorPalette
+                Collections.emptyList(),// 35 I: specialAudioResources
+                Collections.emptyList(),// 36 J: videoClipIds
+                null,                   // 37 K: backgroundVideoUri
+                Boolean.FALSE,          // 38 L: availableFullWithoutPermission
+                Long.valueOf(-1L),      // 39 X: previewDurationMs
+                null,                   // 40 Y: rawJson
+                Boolean.FALSE,          // 41 Z
+                Collections.emptyList(),// 42 w0: list7
+                domainItem              // 43 x0: AlbumDomainItem
+        };
+        return trackCtor.newInstance(args);
     }
 
     private static Object getField(Object target, String name) throws Exception {
@@ -388,12 +573,11 @@ public final class IslandDownloads {
         Cursor c = null;
         try {
             c = db.rawQuery(
-                    "SELECT name, version, duration, artist_name, album_name, cover_uri, cover_url "
-                            + "FROM track_view WHERE original_id = ?",
+                    "SELECT name, version, duration, artist_id, artist_name, album_id, album_name, "
+                            + "cover_uri, cover_url FROM track_view WHERE original_id = ?",
                     new String[]{trackId});
-            Set<String> artists = new HashSet<String>();
-            String album = "";
-            String cover = "";
+            String coverUri = "";
+            String coverUrlRaw = "";
             boolean any = false;
             int rows = 0;
             while (c.moveToNext() && rows < 40) {
@@ -408,27 +592,28 @@ public final class IslandDownloads {
                     long dur = safeLong(c, 2);
                     item.durationMs = normalizeDurationMs(dur);
                 }
-                String artist = safeStr(c, 3);
-                if (!artist.isEmpty() && artists.add(artist)) {
-                    // несколько строк track_view на разных исполнителей
+                String aid = safeStr(c, 3);
+                String artist = safeStr(c, 4);
+                if (!artist.isEmpty() && !item.artists.contains(artist)) {
+                    item.artists.add(artist);
+                    item.artistIds.add(aid);
                 }
-                if (album.isEmpty()) album = safeStr(c, 4);
-                if (cover.isEmpty()) {
-                    String cu = safeStr(c, 5);
-                    String curl = safeStr(c, 6);
-                    if (!curl.isEmpty()) cover = curl;
-                    else if (!cu.isEmpty()) cover = cu;
-                }
+                if (item.albumId.isEmpty()) item.albumId = safeStr(c, 5);
+                if (item.album.isEmpty()) item.album = safeStr(c, 6);
+                if (coverUri.isEmpty()) coverUri = safeStr(c, 7);
+                if (coverUrlRaw.isEmpty()) coverUrlRaw = safeStr(c, 8);
             }
             if (!any) return false;
             StringBuilder sb = new StringBuilder();
-            for (String a : artists) {
+            for (int i = 0; i < item.artists.size(); i++) {
+                String a = item.artists.get(i);
                 if (a.isEmpty()) continue;
                 if (sb.length() > 0) sb.append(", ");
                 sb.append(a);
             }
             item.artist = sb.toString();
-            item.album = album;
+            String cover = !coverUrlRaw.isEmpty() ? coverUrlRaw : coverUri;
+            item.coverRaw = cover;
             item.coverUrl = normalizeCover(cover);
             return !item.title.isEmpty() || item.durationMs > 0 || !item.artist.isEmpty();
         } catch (Throwable t) {
@@ -456,7 +641,9 @@ public final class IslandDownloads {
                 item.title = joinVersion(name, version);
                 long dur = safeLong(c, 2);
                 item.durationMs = normalizeDurationMs(dur);
-                item.coverUrl = normalizeCover(safeStr(c, 3));
+                String rawCover = safeStr(c, 3);
+                item.coverRaw = rawCover;
+                item.coverUrl = normalizeCover(rawCover);
             }
         } catch (Throwable t) {
             Log.w(TAG, "loadFromTables/track failed: " + t);
@@ -472,14 +659,19 @@ public final class IslandDownloads {
         Cursor ac = null;
         try {
             ac = db.rawQuery(
-                    "SELECT artist_name FROM artist_track WHERE track_id = ?", new String[]{trackId});
-            Set<String> artists = new HashSet<String>();
+                    "SELECT artist_id, artist_name FROM artist_track WHERE track_id = ?",
+                    new String[]{trackId});
             while (ac != null && ac.moveToNext()) {
-                String a = safeStr(ac, 0);
-                if (!a.isEmpty()) artists.add(a);
+                String aid = safeStr(ac, 0);
+                String a = safeStr(ac, 1);
+                if (!a.isEmpty() && !item.artists.contains(a)) {
+                    item.artists.add(a);
+                    item.artistIds.add(aid);
+                }
             }
             StringBuilder sb = new StringBuilder();
-            for (String a : artists) {
+            for (int i = 0; i < item.artists.size(); i++) {
+                String a = item.artists.get(i);
                 if (sb.length() > 0) sb.append(", ");
                 sb.append(a);
             }
@@ -498,14 +690,18 @@ public final class IslandDownloads {
         Cursor alc = null;
         try {
             alc = db.rawQuery(
-                    "SELECT at.album_name, al.cover_uri FROM album_track at "
+                    "SELECT at.album_id, at.album_name, al.cover_uri FROM album_track at "
                             + "LEFT JOIN album al ON al.original_id = at.album_id "
                             + "WHERE at.track_id = ? LIMIT 1",
                     new String[]{trackId});
             if (alc != null && alc.moveToFirst()) {
-                item.album = safeStr(alc, 0);
-                if (item.coverUrl == null || item.coverUrl.isEmpty()) {
-                    item.coverUrl = normalizeCover(safeStr(alc, 1));
+                item.albumId = safeStr(alc, 0);
+                item.album = safeStr(alc, 1);
+                if (item.coverRaw == null || item.coverRaw.isEmpty()) {
+                    item.coverRaw = safeStr(alc, 2);
+                    if (item.coverUrl == null || item.coverUrl.isEmpty()) {
+                        item.coverUrl = normalizeCover(item.coverRaw);
+                    }
                 }
             }
         } catch (Throwable t) {
@@ -609,6 +805,10 @@ public final class IslandDownloads {
             cp.coverUrl = it.coverUrl;
             cp.durationMs = it.durationMs;
             cp.liked = it.liked;
+            cp.artists = new ArrayList<String>(it.artists == null ? Collections.<String>emptyList() : it.artists);
+            cp.artistIds = new ArrayList<String>(it.artistIds == null ? Collections.<String>emptyList() : it.artistIds);
+            cp.albumId = it.albumId == null ? "" : it.albumId;
+            cp.coverRaw = it.coverRaw == null ? "" : it.coverRaw;
             out.add(cp);
         }
         return out;
