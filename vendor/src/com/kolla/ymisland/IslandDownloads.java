@@ -386,7 +386,13 @@ public final class IslandDownloads {
         Class<?> availableTypeCls = Class.forName("ru.yandex.music.data.audio.AvailableType", true, cl);
         Object availableType = availableTypeCls.getField("b").get(null);
         Class<?> ro60Cls = Class.forName("ro60", true, cl);
-        Object ro60None = ro60Cls.getField("NONE").get(null);
+        Object ro60None = null;
+        try {
+            ro60None = ro60Cls.getField("NONE").get(null);
+        } catch (Throwable ignored) {
+            // R8 обфусцировал имена enum-констант ro60: NONE -> b (CLEAN -> c, EXPLICIT -> d).
+            ro60None = ro60Cls.getField("b").get(null);
+        }
 
         Object domainItem = null;
         try {
