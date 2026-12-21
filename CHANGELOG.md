@@ -13,6 +13,29 @@
   настоящими метаданными из БД (название, исполнители, альбом, длительность, обложка; `lr0` →
   `ezj` → `vca0.w`, без Activity/BAL), fallback — deeplink `UrlActivity`;
   настройки мода, выбор плейлиста, «Моя волна» и баннер в «О приложении» удалены.
+- Мультипакетная сборка APK: варианты `apple` (`com.apple.android.music`,
+  `YandexMusic-Island-apple-universal.apk`), `spotify` (`com.spotify.music`,
+  `YandexMusic-Island-spotify-universal.apk`), `kuwo` (`cn.kuwo.player`,
+  `YandexMusic-Island-kuwo-universal.apk`) и `luna` (`com.luna.music`,
+  `YandexMusic-Island-luna-universal.apk`). Список задаётся в `config.json` (`variants` с
+  `modPackage`, `tag`, `accountSuffix`, `outputApk`, `title`; `excludedPackages`; валидация в
+  `patcher/config.mjs`), `patcher/build.mjs --variant <tag>` выбирает вариант (по умолчанию
+  основной `apple`) и подписывает результат тем же dev-ключом.
+- Кооперативные пакеты `com.kugou.android` и `com.hiby.music` исключены (`excludedPackages`):
+  OriginOS 7 ждёт их фирменный протокол, островок с ними остаётся пустым.
+- Changelog Яндекс Музыки из RuStore в релизных заметках: `check-rustore.mjs --whats-new-file`
+  сохраняет `whatsNew` из `overallInfo`, `release-notes.mjs --whats-new-file` добавляет раздел
+  «Что нового в Яндекс Музыке (RuStore)» (или фразу, что RuStore не опубликовал список
+  изменений), а также дисклеймер и список всех APK-вариантов с размерами и SHA-256.
+- Дисклеймер в README и описании релиза: мод даёт только полную совместимость с плеером и
+  островком OriginOS, не даёт бесплатных подписок, не обходит оплату и не взламывает приложение;
+  платные функции по-прежнему требуют подписку Яндекс Плюс.
+- `scripts/collect-artifacts.mjs`: проверка всех APK из `config.variants` (наличие, размер
+  ≥ 10 МиБ, SHA-256), генерация `dist/SHA256SUMS.txt` и `dist/artifacts.json`; outputs `sha256`,
+  `size` (основной вариант), `apk_count`, `apk_files`.
+- Массив `variants` в `version.json` (`{tag, modPackage, file, sha256, size}` по всем APK);
+  `scripts/update-version.mjs --artifacts-file dist/artifacts.json` больше не требует ручных
+  `--sha256`/`--size`, top-level `sha256`/`size`/`modVersionName` остаются для основного варианта.
 
 ### Исправлено
 
@@ -36,6 +59,11 @@
 
 - Расписание проверки RuStore в GitHub Actions изменено с каждых 8 часов на один раз в сутки
   (`cron: '0 0 * * *'`, 00:00 UTC / 03:00 МСК).
+- Workflow `check-rustore.yml` собирает все варианты из `config.variants` (`--variant <tag>`, логи
+  `ci-logs/build-<tag>.log`), запускает `collect-artifacts.mjs`, передаёт `--artifacts-file` и
+  `--whats-new-file` в заметки, `--artifacts-file` в `update-version.mjs` и публикует в релизе
+  все `YandexMusic-Island-<tag>-universal.apk` и общий `SHA256SUMS.txt`; `MOD_APK_NAME` удалена.
+  `report-failure.sh` ищет логи сборки `build-*.log`.
 
 ## [2026.12.2-177rur-24026621] — 2026-12-20
 
@@ -64,7 +92,8 @@
 
 ### Известные ограничения
 
-- Вкладка `Download list` (`vivomusicmix_local_list`) пуста.
+- Вкладка `Download list` (`vivomusicmix_local_list`) в этом релизе не показывала треки
+  (исправлено в `[Не выпущено]`).
 - Пользовательские плейлисты не отображаются в трёх фиксированных вкладках OriginOS (доступны
   только в browse-дереве, если хост умеет открывать вложенные папки).
 - `notifyChildrenChanged` не вызывается: открытый список обновляется по TTL кэша (30–60 с).

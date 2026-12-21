@@ -12,8 +12,7 @@
 
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-
-export const MOD_APK_NAME = 'YandexMusic-Island-apple-universal.apk';
+import { readConfigFile, resolveVariants } from '../patcher/config.mjs';
 
 /**
  * Minimal CLI parser: supports `--key value`, `--key=value` and boolean flags.
@@ -78,19 +77,25 @@ export function readJsonFile(filePath, label = filePath) {
 }
 
 export function loadConfig(configPath = 'config.json') {
-  const config = readJsonFile(configPath, 'config.json');
-  if (config === null || typeof config !== 'object' || Array.isArray(config)) {
-    throw new Error('config.json должен содержать JSON-объект');
+  const rawConfig = readConfigFile(configPath);
+  const variants = resolveVariants(rawConfig, configPath);
+  const primary = variants[0];
+  return {
+    ...rawConfig,
+    modPackage: primary.modPackage,
+    tag: primary.tag,
+    accountSuffix: primary.accountSuffix,
+    outputApk: primary.outputApk,
+    variants,
+  };
+}
+
+/** All output package variants from a loaded (or raw) config. */
+export function getVariants(config) {
+  if (Array.isArray(config.variants) && config.variants.length > 0 && config.variants.every((v) => v && v.outputApk && v.title)) {
+    return config.variants;
   }
-  for (const key of ['upstreamPackage', 'modPackage', 'tag', 'accountSuffix']) {
-    if (typeof config[key] !== 'string' || config[key].trim() === '') {
-      throw new Error(`config.json: поле "${key}" должно быть непустой строкой`);
-    }
-    if (/[\r\n]/.test(config[key])) {
-      throw new Error(`config.json: поле "${key}" не должно содержать переводы строк`);
-    }
-  }
-  return config;
+  return resolveVariants(config, 'config.json');
 }
 
 export function normalizeVersionCode(value) {
@@ -178,6 +183,14 @@ export function computeReleaseMeta({
   const name = normalizeVersionName(versionName);
   const code = normalizeVersionCode(versionCode);
   const tag = buildReleaseTag(name, code);
+  const variants = getVariants(config).map((variant) => ({
+    tag: variant.tag,
+    modPackage: variant.modPackage,
+    accountSuffix: variant.accountSuffix,
+    outputApk: variant.outputApk,
+    title: variant.title,
+    modVersionName: buildModVersionName(name, variant.tag),
+  }));
   return {
     versionCode: code,
     versionName: name,
@@ -185,6 +198,7 @@ export function computeReleaseMeta({
     tag,
     title: buildReleaseTitle(name, code),
     releaseUrl: buildReleaseUrl({ repository, serverUrl, tag }),
+    variants,
   };
 }
 
@@ -203,7 +217,7 @@ function printUsage() {
       "         --version-code <code> --version-name '<name>' \\",
       '         [--repository owner/repo] [--server-url https://github.com] [--github-output]',
       '',
-      'Writes tag, title, mod_version_name and release_url to GITHUB_OUTPUT when --github-output is set.',
+      'Writes tag, title, mod_version_name, release_url, variants (space-separated tags) and apk_files to GITHUB_OUTPUT when --github-output is set.',
       '',
     ].join('\n'),
   );
@@ -236,6 +250,8 @@ function main() {
       `title=${meta.title}`,
       `mod_version_name=${meta.modVersionName}`,
       `release_url=${meta.releaseUrl}`,
+      `variants=${meta.variants.map((variant) => variant.tag).join(' ')}`,
+      `apk_files=${meta.variants.map((variant) => variant.outputApk).join(' ')}`,
     ];
     appendFileSync(outputFile, `${lines.join('\n')}\n`, 'utf8');
   }

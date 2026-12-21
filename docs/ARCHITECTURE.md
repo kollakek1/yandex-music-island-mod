@@ -3,8 +3,9 @@
 ## 1. Цель и ограничения
 
 - Взять официальный universal APK Яндекс Музыки из RuStore (`ru.yandex.music`), переименовать в
-  `com.apple.android.music`, переподписать dev-ключом и добавить интеграцию с атомным плеером
-  OriginOS 7 (Android 17) без root/LSPosed.
+  один из совместимых пакетов из `config.variants` (основной — `com.apple.android.music`; также
+  `com.spotify.music`, `cn.kuwo.player`, `com.luna.music`), переподписать dev-ключом и добавить
+  интеграцию с атомным плеером OriginOS 7 (Android 17) без root/LSPosed.
 - Мод привязан к `versionCode 24026621` (`2026.12.2`). Имена классов обфускации (`ixm`, `hxm`,
   `twm`, `b14`, `qwm`, `exm`, `zwm`, `r4a`, `rs2`, ...) и сигнатуры методов фиксированы для этой
   версии; при обновлении upstream автопатчер должен явно упасть на несовпавшем anchor'е.
@@ -15,12 +16,15 @@
 |---|---|
 | upstream package | `ru.yandex.music` |
 | upstream appId в RuStore | `303463871` |
-| mod package | `com.apple.android.music` |
-| accountType Passport | `com.yandex.passport.wl.apple` |
-| sync authority | `com.yandex.passport.sync.com.apple.android.music` |
-| passport scheme | `com.apple.android.music.passport` |
+| mod package | `<variant.modPackage>` из `config.variants`: `com.apple.android.music` (`apple`, основной), `com.spotify.music` (`spotify`), `cn.kuwo.player` (`kuwo`), `com.luna.music` (`luna`) |
+| accountType Passport | `com.yandex.passport.wl.<variant.accountSuffix>` (для `apple` — `com.yandex.passport.wl.apple`) |
+| sync authority | `com.yandex.passport.sync.<variant.modPackage>` (для `apple` — `com.yandex.passport.sync.com.apple.android.music`) |
+| passport scheme | `<variant.modPackage>.passport` (для `apple` — `com.apple.android.music.passport`) |
 | vivo action | `com.vivo.musicwidgetmix.support.service` |
 | MediaLibraryService | `com.yandex.music.shared.media.session.session.Media3LibraryService` |
+
+Значения `<variant.*>` берутся из выбранного варианта `--variant <tag>`; по умолчанию
+используется основной вариант `variants[0]` (`apple`).
 
 ## 3. Smali-патчи
 
@@ -147,15 +151,19 @@ session-команд у контроллера ещё до вызова колб
 4. `javac` (helper + browse + stub-зависимости) + `smali assemble` для moved smali +
    `d8 --min-api 32` → один `classes8.dex`.
 5. `DirectModTool build-base`:
-   - бинарно патчит `AndroidManifest.xml` (package, 11 authorities, удаление 2 чужих
-     `<permission>`-деклараций, добавление vivo action в `Media3LibraryService`);
+   - бинарно патчит `AndroidManifest.xml` (package → `<variant.modPackage>`, 11 authorities,
+     удаление 2 чужих `<permission>`-деклараций, добавление vivo action в `Media3LibraryService`);
    - заменяет `classes.dex`, `classes2.dex`, `classes3.dex`, добавляет `classes8.dex`;
    - остальные записи (classes4–7, libs, ресурсы) копирует байт-в-байт.
-6. Compat на едином APK (порядок важен):
-   - `axml-replace.mjs`: passport scheme, magic-link, подписи Accounts/LoginSDK/SSO;
-   - `arsc-tool.mjs --pkg com.apple.android.music` + замена sync authority;
-   - `arsc-tool.mjs --pkg com.apple.android.music` + замена accountType
-     `com.yandex.passport` → `com.yandex.passport.wl.apple`;
+6. Compat на едином APK (порядок важен; значения берутся из выбранного `--variant`, по умолчанию
+   `variants[0]` = `apple`):
+   - `axml-replace.mjs`: passport scheme `<variant.modPackage>.passport`, magic-link, подписи
+     Accounts/LoginSDK/SSO;
+   - `arsc-tool.mjs --pkg <variant.modPackage>` + замена sync authority
+     `com.yandex.passport.sync.ru.yandex.music` → `com.yandex.passport.sync.<variant.modPackage>`;
+   - `arsc-tool.mjs --pkg <variant.modPackage>` + замена accountType
+     `com.yandex.passport` → `com.yandex.passport.wl.<variant.accountSuffix>` (для `apple` —
+     `com.yandex.passport.wl.apple`);
    - `dex-sigcheck-patch.mjs`: обход проверки подписи Passport в `classes.dex`.
 7. `zipalign -P 16 -f 4` → `apksigner sign` (v1+v2+v3, v4 off) → проверки `apksigner verify`,
    `zipalign -c`, `aapt2 dump badging`.
@@ -167,7 +175,9 @@ session-команд у контроллера ещё до вызова колб
   `KEY = base64("K+eeiCbnVFnZ71KEVal0g5siHaX6v6drh8upeLgEPoU=")`,
   `CERT = base64("Zh8ggo73gN4LebxZ8mowhkMWNV8w5Pkc+hSiB5GDmRQ=")`.
 - `GET https://backapi.rustore.ru/applicationData/overallInfo/ru.yandex.music` с заголовком
-  `X-Client-Signature` → `body.versionName`, `body.fileSize`, `body.appId`.
+  `X-Client-Signature` → `body.versionName`, `body.fileSize`, `body.appId`, `body.whatsNew` —
+  changelog версии из RuStore. `check-rustore.mjs --whats-new-file` сохраняет его, а
+  `release-notes.mjs` включает в тело релиза (раздел «Что нового в Яндекс Музыке (RuStore)»).
 - `POST https://backapi.rustore.ru/v3/showcase/apps/download-link` с JSON
   `{"appId":303463871,"firstInstall":true}` → `versionCode`, `versionId`,
   `downloadUrls:[{url,size,hash}]`.
@@ -176,11 +186,15 @@ session-команд у контроллера ещё до вызова колб
 
 ## 6. Passport / переименование
 
-- `accountType` `com.yandex.passport.wl.apple` проходит валидацию Passport (префикс
-  `com.yandex.passport.wl`) и не конфликтует с `com.yandex.passport`, занятым Яндекс Go.
-  `com.yandex.passport.kugou` считается debug-типом и приводит к `System.exit(0)`.
+- `accountType` `com.yandex.passport.wl.<variant.accountSuffix>` (для `apple` —
+  `com.yandex.passport.wl.apple`) проходит валидацию Passport (префикс `com.yandex.passport.wl`) и
+  не конфликтует с `com.yandex.passport`, занятым Яндекс Go. `com.yandex.passport.kugou`
+  считается debug-типом и приводит к `System.exit(0)`.
 - Проверка подписи Passport в `classes.dex` обходится бинарным патчем (`dex-sigcheck-patch.mjs`);
   строка sync authority в `resources.arsc` заменяется на
-  `com.yandex.passport.sync.com.apple.android.music`.
+  `com.yandex.passport.sync.<variant.modPackage>` (для `apple` —
+  `com.yandex.passport.sync.com.apple.android.music`).
 - Пакеты `com.kugou.android` и `com.hiby.music` не подходят: OriginOS считает их
-  кооперативными плеерами и не создаёт обычный MediaSession-контроллер (пустой островок).
+  кооперативными плеерами и не создаёт обычный MediaSession-контроллер (пустой островок). Они
+  перечислены в `config.json` → `excludedPackages` и запрещены валидацией `patcher/config.mjs`.
+  Рабочие варианты (`apple`, `spotify`, `kuwo`, `luna`) описаны в `config.variants`.

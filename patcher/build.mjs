@@ -3,8 +3,10 @@
 // direct mod (RuStore universal APK in -> signed patched universal APK out).
 //
 // Usage:
-//   node patcher/build.mjs --input <upstream.apk> --output <out.apk> --config <config.json>
-//                          [--work <dir>] [--keep-work] [--sha256-file <path>]
+//   node patcher/build.mjs --input <upstream.apk> --config <config.json> [--variant <tag>]
+//                          [--output <out.apk>] [--work <dir>] [--keep-work] [--sha256-file <path>]
+//
+// --variant selects a package variant from config.json ("variants"; default: primary variant).
 //
 // Pipeline:
 //   1. preflight (JDK, Android SDK build-tools 35.0.0, platforms/android-35, vendor assets, input identity)
@@ -23,6 +25,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { patchSmaliTree, PatchError } from './patch-smali.mjs';
+import { readConfigFile, resolveVariants, findVariant } from './config.mjs';
 import {
   findJdkTool,
   findAndroidSdk,
@@ -48,10 +51,11 @@ const KEYSTORE_PASS = 'directmod';
 const TOTAL_STEPS = 10;
 
 function usage() {
-  console.log(`usage: node patcher/build.mjs --input <apk> --output <apk> --config <config.json> [--work <dir>] [--keep-work] [--sha256-file <path>]
+  console.log(`usage: node patcher/build.mjs --input <apk> --config <config.json> [--variant <tag>] [--output <apk>] [--work <dir>] [--keep-work] [--sha256-file <path>]
 
   --input <apk>         upstream RuStore universal APK (e.g. ru.yandex.music 2026.12.2 #177rur)
-  --output <apk>        output APK (default: dist/YandexMusic-Island-<tag>-universal.apk)
+  --variant <tag>       package variant from config.variants (default: primary variant = variants[0])
+  --output <apk>        output APK (default: dist/<variant.outputApk>, e.g. dist/YandexMusic-Island-apple-universal.apk)
   --config <json>       config file (default: config.json)
   --work <dir>          explicit working directory (kept after build)
   --keep-work           keep the auto-created temporary working directory
@@ -59,7 +63,7 @@ function usage() {
 }
 
 function parseArgs(argv) {
-  const opts = { input: null, output: null, config: 'config.json', work: null, keepWork: false, sha256File: null };
+  const opts = { input: null, output: null, config: 'config.json', variant: null, work: null, keepWork: false, sha256File: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = () => {
@@ -70,6 +74,7 @@ function parseArgs(argv) {
       case '--input': opts.input = next(); break;
       case '--output': opts.output = next(); break;
       case '--config': opts.config = next(); break;
+      case '--variant': opts.variant = next(); break;
       case '--work': opts.work = next(); break;
       case '--keep-work': opts.keepWork = true; break;
       case '--sha256-file': opts.sha256File = next(); break;
@@ -80,15 +85,20 @@ function parseArgs(argv) {
   return opts;
 }
 
-function loadConfig(file) {
-  if (!fs.existsSync(file)) throw new Error(`config file not found: ${file}`);
-  let cfg;
-  try { cfg = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { throw new Error(`invalid JSON in ${file}: ${e.message}`); }
-  for (const k of ['upstreamPackage', 'modPackage', 'tag']) {
-    if (!cfg[k] || typeof cfg[k] !== 'string') throw new Error(`config ${file}: field "${k}" must be a non-empty string`);
-  }
-  if (cfg.accountSuffix === undefined || cfg.accountSuffix === null) cfg.accountSuffix = '';
-  if (typeof cfg.accountSuffix !== 'string') throw new Error(`config ${file}: field "accountSuffix" must be a string`);
+function loadConfig(file, variantTag) {
+  const raw = readConfigFile(file);
+  const variants = resolveVariants(raw, file);
+  const variant = variantTag ? findVariant(variants, variantTag) : variants[0];
+  const cfg = {
+    ...raw,
+    modPackage: variant.modPackage,
+    tag: variant.tag,
+    accountSuffix: variant.accountSuffix,
+    outputApk: variant.outputApk,
+    title: variant.title,
+  };
+  if (cfg.serviceClass === undefined || cfg.serviceClass === null) cfg.serviceClass = SERVICE_CLASS;
+  if (cfg.actionName === undefined || cfg.actionName === null) cfg.actionName = ACTION_NAME;
   return cfg;
 }
 
@@ -142,8 +152,14 @@ async function main() {
 
   const inputAbs = path.resolve(opts.input);
   const configAbs = path.resolve(opts.config);
-  const cfg = loadConfig(configAbs);
-  const outputAbs = path.resolve(opts.output || path.join('dist', `YandexMusic-Island-${cfg.tag}-universal.apk`));
+  let cfg;
+  try {
+    cfg = loadConfig(configAbs, opts.variant);
+  } catch (e) {
+    console.error('ERROR: ' + e.message);
+    process.exit(2);
+  }
+  const outputAbs = path.resolve(opts.output || path.join('dist', cfg.outputApk || `YandexMusic-Island-${cfg.tag}-universal.apk`));
   const sha256FileAbs = opts.sha256File ? path.resolve(opts.sha256File) : null;
 
   const oldPkg = cfg.upstreamPackage;
@@ -196,7 +212,7 @@ async function main() {
 
     log(`  input          : ${inputAbs}`);
     log(`  output         : ${outputAbs}`);
-    log(`  config         : ${configAbs} (upstream=${oldPkg} -> mod=${newPkg}, tag=${cfg.tag}, accountSuffix=${JSON.stringify(accountSuffix)})`);
+    log(`  config         : ${configAbs} (upstream=${oldPkg} -> mod=${newPkg}, tag=${cfg.tag}, title=${JSON.stringify(cfg.title)}, accountSuffix=${JSON.stringify(accountSuffix)})`);
     log(`  java           : ${java}`);
     log(`  javac          : ${javac}`);
     log(`  android sdk    : ${sdk}`);

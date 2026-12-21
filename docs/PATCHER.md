@@ -1,18 +1,20 @@
 # Автопатчер: CLI и внутреннее устройство
 
 `patcher/` — автономный кросс-платформенный набор на Node.js (ESM), который превращает
-universal APK `ru.yandex.music` из RuStore в подписанный мод `com.apple.android.music` с
-патчами OriginOS Island. Одинаково работает в Windows и на `ubuntu-latest` GitHub Actions.
-PowerShell, `apktool`-декодирование ресурсов и `APKEditor` не используются: RuStore отдаёт
-единый universal APK, поэтому APK собирается напрямую из него.
+universal APK `ru.yandex.music` из RuStore в подписанный мод под один из пакетов-вариантов
+(`config.variants`: `com.apple.android.music`, `com.spotify.music`, `cn.kuwo.player`,
+`com.luna.music`) с патчами OriginOS Island. Одинаково работает в Windows и на `ubuntu-latest`
+GitHub Actions. PowerShell, `apktool`-декодирование ресурсов и `APKEditor` не используются:
+RuStore отдаёт единый universal APK, поэтому APK собирается напрямую из него.
 
 ## Состав
 
 ```
 patcher/
-  build.mjs             APK → пропатченный подписанный APK (полный конвейер)
+  build.mjs             APK → пропатченный подписанный APK (полный конвейер, --variant <tag>)
+  config.mjs            чтение config.json, нормализация и валидация вариантов пакетов
   patch-smali.mjs       Node-порт всех smali-патчей (core + browse + legacy-гейты), идемпотентный
-  check-rustore.mjs     проверка версии RuStore + опциональное скачивание (CLI для CI)
+  check-rustore.mjs     проверка версии RuStore + changelog + опциональное скачивание (CLI для CI)
   rustore.mjs           клиент RuStore API без зависимостей (nonce, HMAC, overallInfo, download-link)
   util.mjs              поиск JDK/Android SDK/build-tools, запуск процессов, SHA-256
 vendor/
@@ -36,15 +38,16 @@ vendor/
 
 ```text
 node patcher/check-rustore.mjs --config <config.json> [--version-file <version.json>]
-                               [--download <path>] [--force] [--github-output]
-                               [--write-version <path>] [--json]
+                               [--download <path>] [--whats-new-file <path>] [--force]
+                               [--github-output] [--write-version <path>] [--json]
 ```
 
 | Флаг | Назначение |
 |---|---|
-| `--config` | путь к `config.json` (по умолчанию `config.json`) |
+| `--config` | путь к `config.json` (по умолчанию `config.json`); читает `upstreamPackage`, `upstreamAppId`, `variants` (`modPackage`, `tag`, `accountSuffix`, `outputApk`) |
 | `--version-file` | предыдущее состояние: `upstreamVersionCode`, `upstreamVersionName`; если файла нет — `changed=true` |
 | `--download <path>` | скачать `.apk`-файл, если версия изменилась, файла нет или указан `--force` |
+| `--whats-new-file <path>` | сохранить текст changelog `whatsNew` из `overallInfo` RuStore (пустой файл, если RuStore не опубликовал список изменений для этой версии) |
 | `--force` | считать версию изменившейся и перекачать APK |
 | `--github-output` | дописать в `$GITHUB_OUTPUT`: `changed`, `version_code`, `version_name`, `version_key`, `download_url`, `file_size` |
 | `--write-version <path>` | записать новый `version.json` (вызывать только после успешной сборки/релиза) |
@@ -52,6 +55,13 @@ node patcher/check-rustore.mjs --config <config.json> [--version-file <version.j
 
 Код возврата `0` и при `changed=true`, и при `changed=false`; ненулевой — при ошибках сети/конфига
 или если RuStore вернул несколько split-URL (доставка сплитами не поддерживается).
+
+Итоговый JSON (`--json`) кроме прежних полей (`changed`, `version_code`, `version_name`,
+`version_key`, `download_url`, `file_size`, `upstream_package`, `upstream_app_id`, `mod_package`,
+`tag`, `download_kind`, `listed_url`, `listed_size`, `downloaded`) содержит `variants` (список
+`{tag, mod_package, output_apk}` из `config.variants`) и `whats_new` (нормализованный текст
+changelog из `overallInfo`; пустая строка, если RuStore не опубликовал список изменений).
+`mod_package`/`tag` в summary — основной вариант (`variants[0]`).
 
 **`version_key`** = `<versionCode>-<sanitized versionName>`, где всё вне `[A-Za-z0-9._-]`
 заменяется на `_`. Пример: `24026621-2026.12.2_177rur`. `versionName` входит в ключ намеренно:
@@ -64,7 +74,9 @@ RuStore выпускал `#177gpr` (split APK) и `#177rur` (universal APK) с �
    `ruStoreVerCode=1105002`).
 2. `X-Client-Signature = base64(HMAC-SHA256(base64decode(KEY), base64decode(nonce) || base64decode(CERT)))`.
 3. `GET https://backapi.rustore.ru/applicationData/overallInfo/<package>` → `body.versionName`,
-   `body.appId`, `body.fileSize`.
+   `body.appId`, `body.fileSize`, `body.whatsNew` (changelog версии из RuStore; нормализуется и
+   сохраняется через `--whats-new-file`, а `scripts/release-notes.mjs` включает его в тело релиза
+   в раздел «Что нового в Яндекс Музыке (RuStore)»).
 4. `POST https://backapi.rustore.ru/v3/showcase/apps/download-link` с `{appId, firstInstall:true}` →
    `versionCode`, `versionId`, `downloadUrls:[{url,size,hash}]`.
 5. Сейчас RuStore возвращает один `*.zip`-URL (упакованный universal APK); клиент берёт парный
@@ -92,28 +104,51 @@ export NODE_EXTRA_CA_CERTS=vendor/certs/russian_trusted_root_ca.pem      # bash
 ## `build.mjs`
 
 ```text
-node patcher/build.mjs --input <apk> --output <apk> --config <config.json>
-                       [--work <dir>] [--keep-work] [--sha256-file <path>]
+node patcher/build.mjs --input <apk> --config <config.json> [--variant <tag>]
+                       [--output <apk>] [--work <dir>] [--keep-work] [--sha256-file <path>]
 ```
 
 | Флаг | Назначение |
 |---|---|
 | `--input <apk>` | upstream universal APK (обязателен) |
-| `--output <apk>` | итоговый APK (по умолчанию `dist/YandexMusic-Island-<tag>-universal.apk`) |
+| `--variant <tag>` | вариант из `config.variants` (по умолчанию основной — `variants[0]`, `apple`); выбирает `modPackage`, `tag`, `accountSuffix`, `outputApk`, `title` |
+| `--output <apk>` | итоговый APK (по умолчанию `dist/<variant.outputApk>`, т.е. `dist/YandexMusic-Island-<tag>-universal.apk`) |
 | `--config <json>` | конфиг (по умолчанию `config.json`) |
 | `--work <dir>` | явная рабочая папка (сохраняется после сборки) |
 | `--keep-work` | сохранить автосозданную временную папку (по умолчанию удаляется при успехе) |
 | `--sha256-file <path>` | записать `<sha256>  <basename>` для итогового APK |
 
+Каждый вариант переименовывает пакет в свой `modPackage`, подставляет
+`com.yandex.passport.wl.<accountSuffix>` и sync authority `com.yandex.passport.sync.<modPackage>`
+и подписывается тем же dev-ключом `vendor/keystore/direct.jks` (alias `direct-mod`).
+Неизвестный тег или запрещённый пакет (`excludedPackages`, `upstreamPackage`, дубликаты тегов/пакетов/файлов)
+отклоняются валидацией `patcher/config.mjs`.
+
+Примеры:
+
+```bash
+# основной вариант (apple) — dist/YandexMusic-Island-apple-universal.apk
+node patcher/build.mjs --input rustore-upstream.apk --config config.json --variant apple --work build-work-apple
+
+# другой вариант — dist/YandexMusic-Island-spotify-universal.apk
+node patcher/build.mjs --input rustore-upstream.apk --config config.json --variant spotify --work build-work-spotify
+
+# все варианты из config.variants
+for tag in apple spotify kuwo luna; do
+  node patcher/build.mjs --input rustore-upstream.apk --config config.json --variant "$tag" --work "build-work-$tag"
+done
+```
+
 Код возврата `0` только после успешных проверок `apksigner` (v1+v2+v3, включая
-`--min-sdk-version 21`), `zipalign -c -P 16 4`, `aapt2 dump badging` (пакет
-`com.apple.android.music`), наличия vivo action в `Media3LibraryService` и `DirectModTool verify`.
-При ошибке рабочая папка сохраняется, путь печатается.
+`--min-sdk-version 21`), `zipalign -c -P 16 4`, `aapt2 dump badging` (пакет `<variant.modPackage>`,
+для `apple` — `com.apple.android.music`), наличия vivo action в `Media3LibraryService` и
+`DirectModTool verify`. При ошибке рабочая папка сохраняется, путь печатается.
 
 ### Этапы конвейера
 
 1. **Preflight** — поиск JDK, Android SDK, build-tools, `android.jar`; проверка, что вход —
-   universal APK (в badging нет `split=`), пакет совпадает с `config.upstreamPackage`; список
+   universal APK (в badging нет `split=`), пакет совпадает с `config.upstreamPackage`; выбор
+   варианта `--variant` из `config.variants` (по умолчанию `variants[0]` = `apple`); список
    существующих `classesN.dex`.
 2. **Декомпиляция** — `java -jar vendor/apktool.jar d -r -f -o <work>/apktool <input>` (только
    smali; манифест, `resources.arsc` и ресурсы обрабатываются бинарно).
@@ -138,17 +173,20 @@ node patcher/build.mjs --input <apk> --output <apk> --config <config.json>
    `moved-smali.dex`; `d8 --min-api 32 --lib android.jar` объединяет классы и moved smali в один
    `<new>.dex` (индекс = `max(existing classesN.dex)+1`, минимум 4; для 7-dex APK это
    `classes8.dex`). Если d8 выдал больше одного dex — ошибка.
-6. **DirectModTool `build-base`** — бинарный патч AXML: пакет → `modPackage`, 11 authorities,
+6. **DirectModTool `build-base`** — бинарный патч AXML: пакет → `<variant.modPackage>`, 11 authorities,
    удаление чужих `<permission>` (`RELAY_PERMISSION`, `READ_CREDENTIALS`), добавление
    `<action com.vivo.musicwidgetmix.support.service>` в `Media3LibraryService`; stage-папка с
    dex'ами заменяет/добавляет записи (несжатыми).
-7. **Compat** (порядок важен):
-   1. `axml-replace.mjs`: `ru.yandex.music.passport` → `<mod>.passport`, magic-link,
+7. **Compat** (порядок важен; значения `<variant.*>` берутся из выбранного `--variant`, по
+   умолчанию `variants[0]` = `apple`):
+   1. `axml-replace.mjs`: `ru.yandex.music.passport` → `<variant.modPackage>.passport`, magic-link,
       `Accounts: …`, `LoginSDK: …`, `SSO: …`;
-   2. `arsc-tool.mjs --pkg <mod>`: sync authority
-      `com.yandex.passport.sync.ru.yandex.music` → `com.yandex.passport.sync.<mod>`;
-   3. `arsc-tool.mjs --pkg <mod>`: `com.yandex.passport` → `com.yandex.passport.wl.<accountSuffix>`
-      (после sync-замены; пропускается, если `accountSuffix` пуст);
+   2. `arsc-tool.mjs --pkg <variant.modPackage>`: sync authority
+      `com.yandex.passport.sync.ru.yandex.music` → `com.yandex.passport.sync.<variant.modPackage>`;
+   3. `arsc-tool.mjs --pkg <variant.modPackage>`: `com.yandex.passport` →
+      `com.yandex.passport.wl.<variant.accountSuffix>`
+      (после sync-замены; пропускается, если `accountSuffix` пуст; для `apple` —
+      `com.yandex.passport.wl.apple`);
    4. `dex-sigcheck-patch.mjs`: ветка `if-eqz v2` в `Lb03;->k` (`classes.dex`) — обход проверки
       подписи Passport (2-байтный патч + обновление SHA-1/adler32).
 8. **zipalign + apksigner** — `zipalign -P 16 -f 4`, затем
@@ -157,6 +195,48 @@ node patcher/build.mjs --input <apk> --output <apk> --config <config.json>
 9. **Проверки** — `apksigner verify` (обычный и `--min-sdk-version 21`), `zipalign -c -P 16 4`,
    `aapt2 dump badging`, `aapt2 dump xmltree` (vivo action), `DirectModTool verify`.
 10. **Финализация** — копирование в `--output`, `--sha256-file`, итоговый JSON-сводка.
+
+## `config.mjs` и варианты пакетов
+
+`config.json` может задавать несколько вариантов сборки в массиве `variants` (`modPackage`, `tag`,
+`accountSuffix`, `outputApk`, `title`). `patcher/config.mjs` читает и валидирует конфиг:
+
+- `modPackage` не может входить в `excludedPackages` (сейчас `com.kugou.android`, `com.hiby.music`)
+  и совпадать с `upstreamPackage`;
+- теги, `modPackage` и `outputApk` вариантов должны быть уникальны; `tag` — `[A-Za-z0-9._-]+`,
+  `outputApk` (по умолчанию `YandexMusic-Island-<tag>-universal.apk`) — имя файла с расширением
+  `.apk` без разделителей пути;
+- top-level `modPackage`, `tag`, `accountSuffix`, `outputApk` зеркалируют основной вариант
+  (`variants[0]`, сейчас `apple`) и проверяются на совпадение с ним; если `variants` нет,
+  собирается один вариант из top-level полей.
+
+`resolveVariants()` и `findVariant()` используют `build.mjs`, `check-rustore.mjs` и скрипты
+релиза.
+
+## `scripts/collect-artifacts.mjs`
+
+```text
+node scripts/collect-artifacts.mjs --config <config.json> --dist <dir>
+                                   [--output <artifacts.json>] [--min-size-bytes <n>] [--github-output]
+```
+
+Проверяет, что в `--dist` есть APK для каждого варианта из `config.variants`
+(`<dist>/<variant.outputApk>`), и что размер каждого файла не меньше порога `--min-size-bytes`
+(по умолчанию 10 МиБ = `10 * 1024 * 1024` байт). Считает SHA-256 и размер каждого APK и пишет:
+
+- `<dist>/SHA256SUMS.txt` — строки `<sha256>  <file>` для всех вариантов (формат `sha256sum`);
+- `<dist>/artifacts.json` — `{ "artifacts": [{tag, modPackage, accountSuffix, title, file, sha256, size}, ...] }`.
+
+`--output` позволяет дополнительно записать `artifacts.json` по другому пути. С `--github-output`
+дописывает в `$GITHUB_OUTPUT`: `sha256` и `size` основного варианта (`artifacts[0]`), `apk_count`
+и `apk_files` (имена файлов через пробел). В stdout печатает JSON
+`{artifacts, sums, artifacts_file}`.
+
+`artifacts.json` — промежуточный файл (в ассеты релиза не входит): его читают
+`scripts/release-notes.mjs` и `scripts/update-version.mjs` через `--artifacts-file`. Заметки
+дополнительно принимают `--whats-new-file <path>` (changelog из `check-rustore.mjs`), а
+`update-version.mjs` с `--artifacts-file` пишет в `version.json` массив `variants`
+(`{tag, modPackage, file, sha256, size}` для каждого APK) и не требует ручных `--sha256`/`--size`.
 
 ## `patch-smali.mjs`
 
@@ -178,8 +258,11 @@ node patcher/patch-smali.mjs <apktool-dir> [--only core|browse|gates]... [--json
   Repeat-исправление добавляет ещё 2 патча (`zom.smali`, `t2n.smali`), итого 10 smali-файлов;
   сборка из `#177rur` и проверка на vivo V2425A (OriginOS 7) подтвердили работу кнопки повтора.
 - Сборка из `#177rur` проходит: `apksigner` v1+v2+v3, `zipalign -c -P 16 4`, badging
-  `com.apple.android.music`, `arsc-tool verify` (sync authority и
+  `com.apple.android.music` (вариант `apple`), `arsc-tool verify` (sync authority и
   `com.yandex.passport → com.yandex.passport.wl.apple`), `classes4..7.dex` не изменены.
+- Сборка поддерживает несколько вариантов пакетов (см. `config.json` и `config.variants`);
+  проверка на устройстве выполнялась для `apple`. Остальные варианты (`spotify`, `kuwo`, `luna`)
+  собираются тем же конвейером с заменой `modPackage`/`accountSuffix` и той же подписью.
 - Пересборки функционально идентичны, но не гарантированно байт-идентичны: разметка
   `classes.dex..3` может немного отличаться между запусками (тот же размер, та же проверка);
   SHA-256 фиксируется для конкретного артефакта.
@@ -193,3 +276,6 @@ node patcher/patch-smali.mjs <apktool-dir> [--only core|browse|gates]... [--json
 - `axml-replace.mjs` / `arsc-tool.mjs` перезаписывают ZIP с 32-битными смещениями (APK < 4 ГиБ) и
   удаляют APK Signing Block; APK затем подписывается заново.
 - Split-доставка RuStore (несколько `downloadUrls`) явно отклоняется.
+- Пакеты из `excludedPackages` (`com.kugou.android`, `com.hiby.music`) и `upstreamPackage`
+  запрещены валидацией `patcher/config.mjs`; дубликаты `tag`/`modPackage`/`outputApk` и
+  расхождение top-level полей с `variants[0]` тоже отклоняются.

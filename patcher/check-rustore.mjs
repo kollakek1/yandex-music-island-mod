@@ -3,13 +3,14 @@
 //
 // Usage:
 //   node patcher/check-rustore.mjs --config <config.json> [--version-file <version.json>]
-//                                  [--download <path>] [--force] [--github-output]
-//                                  [--write-version <path>] [--json]
+//                                  [--download <path>] [--whats-new-file <path>] [--force]
+//                                  [--github-output] [--write-version <path>] [--json]
 //
 // Contract:
-//   --config <config.json>       default: config.json (fields: upstreamPackage, upstreamAppId, modPackage, tag, accountSuffix)
+//   --config <config.json>       default: config.json (fields: upstreamPackage, upstreamAppId, variants/modPackage, tag, accountSuffix)
 //   --version-file <version.json> optional previous state (fields: upstreamVersionCode, upstreamVersionName)
 //   --download <path>            optional target file; downloaded only when changed/forced/target missing
+//   --whats-new-file <path>      optional: write RuStore "whatsNew" changelog text (empty file if absent)
 //   --force                      treat as changed and re-download even if version matches
 //   --github-output              append changed/version_code/version_name/version_key/download_url/file_size to $GITHUB_OUTPUT
 //   --write-version <path>       optional: write new version.json (call after a successful build)
@@ -32,6 +33,7 @@ import {
   headContentLength,
   downloadFile,
 } from './rustore.mjs';
+import { readConfigFile, resolveVariants } from './config.mjs';
 import { formatBytes } from './util.mjs';
 
 export function makeVersionKey(versionCode, versionName) {
@@ -48,6 +50,7 @@ function parseArgs(argv) {
     config: 'config.json',
     versionFile: null,
     download: null,
+    whatsNewFile: null,
     force: false,
     githubOutput: false,
     writeVersion: null,
@@ -63,6 +66,7 @@ function parseArgs(argv) {
       case '--config': opts.config = next(); break;
       case '--version-file': opts.versionFile = next(); break;
       case '--download': opts.download = next(); break;
+      case '--whats-new-file': opts.whatsNewFile = next(); break;
       case '--force': opts.force = true; break;
       case '--github-output': opts.githubOutput = true; break;
       case '--write-version': opts.writeVersion = next(); break;
@@ -84,13 +88,29 @@ function readJsonIfExists(file) {
 }
 
 function loadConfig(file) {
-  if (!fs.existsSync(file)) throw new Error(`config file not found: ${file}`);
-  let cfg;
-  try { cfg = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { throw new Error(`invalid JSON in ${file}: ${e.message}`); }
-  for (const k of ['upstreamPackage', 'upstreamAppId', 'modPackage', 'tag', 'accountSuffix']) {
+  const cfg = readConfigFile(file);
+  for (const k of ['upstreamAppId']) {
     if (cfg[k] === undefined || cfg[k] === null) throw new Error(`config ${file}: missing field "${k}"`);
   }
-  return cfg;
+  const variants = resolveVariants(cfg, file);
+  const primary = variants[0];
+  return {
+    ...cfg,
+    modPackage: primary.modPackage,
+    tag: primary.tag,
+    accountSuffix: primary.accountSuffix,
+    outputApk: primary.outputApk,
+    variants,
+  };
+}
+
+function normalizeChangelog(text) {
+  return String(text ?? '')
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 function appendGithubOutput(kv) {
@@ -105,7 +125,7 @@ async function main() {
   let opts;
   try { opts = parseArgs(process.argv.slice(2)); } catch (e) { console.error('ERROR: ' + e.message); process.exit(2); }
   if (opts.help) {
-    console.log('usage: node patcher/check-rustore.mjs --config <config.json> [--version-file <version.json>] [--download <path>] [--force] [--github-output] [--write-version <path>] [--json]');
+    console.log('usage: node patcher/check-rustore.mjs --config <config.json> [--version-file <version.json>] [--download <path>] [--whats-new-file <path>] [--force] [--github-output] [--write-version <path>] [--json]');
     return;
   }
   const log = opts.json ? () => {} : (m) => console.log(`[check-rustore] ${m}`);
@@ -114,7 +134,7 @@ async function main() {
   const cfg = loadConfig(opts.config);
   const prev = opts.versionFile ? readJsonIfExists(opts.versionFile) : null;
 
-  log(`upstream package: ${cfg.upstreamPackage} (appId ${cfg.upstreamAppId}), mod package: ${cfg.modPackage}, tag: ${cfg.tag}`);
+  log(`upstream package: ${cfg.upstreamPackage} (appId ${cfg.upstreamAppId}), variants: ${cfg.variants.map((v) => `${v.tag}=${v.modPackage}`).join(', ')}`);
   if (insecureTls) log('TLS verification disabled for this run (RUSTORE_TLS_INSECURE / NODE_TLS_REJECT_UNAUTHORIZED=0)');
 
   // 1. overallInfo (versionName, appId, ...)
@@ -137,6 +157,14 @@ async function main() {
   if (versionCode === undefined || versionCode === null || versionCode === '') throw new Error('RuStore response did not include versionCode');
   if (!versionName) throw new Error('RuStore overallInfo did not include versionName');
   const versionKey = makeVersionKey(versionCode, versionName);
+  const whatsNew = normalizeChangelog(infoBody.whatsNew);
+
+  if (opts.whatsNewFile) {
+    const wv = path.resolve(opts.whatsNewFile);
+    fs.mkdirSync(path.dirname(wv), { recursive: true });
+    fs.writeFileSync(wv, whatsNew ? `${whatsNew}\n` : '', 'utf8');
+    log(whatsNew ? `wrote RuStore changelog (${whatsNew.length} chars) to ${wv}` : `RuStore has no whatsNew changelog for this version; wrote empty ${wv}`);
+  }
 
   const target = resolveDownloadTarget(dlBody.downloadUrls);
   if (target.kind === 'split') {
@@ -230,6 +258,8 @@ async function main() {
     upstream_app_id: String(appId),
     mod_package: cfg.modPackage,
     tag: cfg.tag,
+    variants: cfg.variants.map((v) => ({ tag: v.tag, mod_package: v.modPackage, output_apk: v.outputApk })),
+    whats_new: whatsNew,
     download_kind: target.kind,
     listed_url: target.listedUrl ?? null,
     listed_size: target.listedSize ?? null,

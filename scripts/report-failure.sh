@@ -72,19 +72,28 @@ else
   jq_filter='.[] | select((.title | startswith("Автосборка не удалась")) and (.title | contains("проверка RuStore"))) | .number'
 fi
 
-# Pick the most relevant log: build first, then check/other steps.
+# Pick the most relevant log: the newest per-variant build log first (the failing variant
+# is built last), then check/other steps.
 log_file=""
-for candidate in \
-  "${log_dir}/build.log" \
-  "${log_dir}/check.log" \
-  "${log_dir}/meta.log" \
-  "${log_dir}/publish.log" \
-  "${log_dir}/version.log"; do
-  if [[ -s "$candidate" ]]; then
-    log_file="$candidate"
-    break
-  fi
-done
+if compgen -G "${log_dir}/build-*.log" >/dev/null 2>&1; then
+  log_file="$(ls -1t "${log_dir}"/build-*.log 2>/dev/null | head -n 1 || true)"
+fi
+if [[ -z "$log_file" || ! -s "$log_file" ]]; then
+  log_file=""
+  for candidate in \
+    "${log_dir}/build.log" \
+    "${log_dir}/check.log" \
+    "${log_dir}/meta.log" \
+    "${log_dir}/checksums.log" \
+    "${log_dir}/notes.log" \
+    "${log_dir}/publish.log" \
+    "${log_dir}/version.log"; do
+    if [[ -s "$candidate" ]]; then
+      log_file="$candidate"
+      break
+    fi
+  done
+fi
 
 log_tail="Лог не найден (артефакт ${artifact_name} может быть пустым)."
 if [[ -n "$log_file" ]]; then

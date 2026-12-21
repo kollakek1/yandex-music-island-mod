@@ -8,8 +8,9 @@ body:
     attributes:
       value: |
         Спасибо, что сообщаете об ошибке! Перед отправкой проверьте, что установлена
-        **последняя версия из раздела «Releases»**, а оригинальное приложение с пакетом
-        `com.apple.android.music` (Apple Music / MiniPlayer 2.0) удалено.
+        **последняя версия из раздела «Releases»**, выбран один вариант APK и на телефоне
+        нет приложения-донора с тем же пакетом (для варианта `apple` — Apple Music /
+        MiniPlayer 2.0, для `spotify` — Spotify и т. д.).
 
   - type: input
     id: mod_version
@@ -30,6 +31,20 @@ body:
       required: true
 
   - type: dropdown
+    id: apk_variant
+    attributes:
+      label: Вариант APK
+      description: Файл `YandexMusic-Island-<вариант>-universal.apk` из релиза
+      options:
+        - apple (com.apple.android.music)
+        - spotify (com.spotify.music)
+        - kuwo (cn.kuwo.player)
+        - luna (com.luna.music)
+        - Не знаю
+    validations:
+      required: true
+
+  - type: dropdown
     id: area
     attributes:
       label: Что именно не работает
@@ -39,7 +54,7 @@ body:
         - Не работают кнопки play/pause, next/prev, перемотка
         - Лайк (сердце) не переключается
         - Нет синхронной лирики
-        - Не загружаются списки (Playlist / Favorites list)
+        - Не загружаются списки (Playlist / Favorites list / Download list)
         - Не запускается трек из списка
         - Установка/вход/Passport
         - Другое
@@ -71,7 +86,7 @@ body:
       options:
         - label: Установлена последняя версия из Releases
           required: true
-        - label: На телефоне нет Apple Music / MiniPlayer 2.0 с тем же пакетом
+        - label: На телефоне нет приложения-донора с тем же пакетом (Apple Music / Spotify / Kuwo Music / Luna Music)
           required: true
         - label: В логах нет личных токенов и персональных данных
           required: true

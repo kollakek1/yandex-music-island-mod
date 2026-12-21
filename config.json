@@ -6,5 +6,39 @@
   "accountSuffix": "apple",
   "serviceClass": "com.yandex.music.shared.media.session.session.Media3LibraryService",
   "actionName": "com.vivo.musicwidgetmix.support.service",
-  "outputApk": "YandexMusic-Island-apple-universal.apk"
+  "outputApk": "YandexMusic-Island-apple-universal.apk",
+  "excludedPackages": [
+    "com.kugou.android",
+    "com.hiby.music"
+  ],
+  "variants": [
+    {
+      "modPackage": "com.apple.android.music",
+      "tag": "apple",
+      "accountSuffix": "apple",
+      "outputApk": "YandexMusic-Island-apple-universal.apk",
+      "title": "Apple Music"
+    },
+    {
+      "modPackage": "com.spotify.music",
+      "tag": "spotify",
+      "accountSuffix": "spotify",
+      "outputApk": "YandexMusic-Island-spotify-universal.apk",
+      "title": "Spotify"
+    },
+    {
+      "modPackage": "cn.kuwo.player",
+      "tag": "kuwo",
+      "accountSuffix": "kuwo",
+      "outputApk": "YandexMusic-Island-kuwo-universal.apk",
+      "title": "Kuwo Music"
+    },
+    {
+      "modPackage": "com.luna.music",
+      "tag": "luna",
+      "accountSuffix": "luna",
+      "outputApk": "YandexMusic-Island-luna-universal.apk",
+      "title": "Luna Music"
+    }
+  ]
 }
