@@ -9,8 +9,9 @@
 
 - Вкладка `Download list` (`vivomusicmix_local_list`) в OriginPlayer теперь показывает реально
   скачанные треки из локальной базы Яндекс Музыки (`tracks_cache_mirror.is_permanent = 1`)
-  через `IslandDownloads`/`IslandBrowse`; настройки мода, выбор плейлиста, «Моя волна» и баннер
-  в «О приложении» удалены.
+  через `IslandDownloads`/`IslandBrowse`; клик запускает нативную очередь скачанных треков
+  (`lr0`/`wr40.e` → `ezj` → `vca0.w`, без Activity/BAL), fallback — deeplink `UrlActivity`;
+  настройки мода, выбор плейлиста, «Моя волна» и баннер в «О приложении» удалены.
 
 ### Исправлено
 

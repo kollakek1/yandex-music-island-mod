@@ -8,6 +8,7 @@ import android.net.Uri;
 import android.util.Log;
 
 import java.io.File;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -124,21 +125,34 @@ public final class IslandDownloads {
     }
 
     /**
-     * Запуск скачанного трека. Нативного queue-launch для произвольного скачанного трека без
-     * контекста плейлиста нет, поэтому используется штатный deeplink UrlActivity
-     * ({@code https://music.yandex.ru/track/<id>}); приложение играет трек из офлайн-кэша.
-     * Возвращает true, если intent удалось отправить.
+     * Запуск скачанного трека.
+     * 1) Нативный путь: очередь скачанных треков через внутренний playback control Яндекса
+     *    (Android Auto-команда {@code lr0(position, List<Track>, isDownloaded=true)} →
+     *    {@code ezj(q3n, lr0, null, 7)} → {@code vca0.w(q3n.c, ...)}; Track строятся через
+     *    {@code wr40.e(0, trackId)}). Activity не запускается, BAL не участвует, играет из кэша.
+     * 2) Fallback: deeplink {@code https://music.yandex.ru/track/<id>} через UrlActivity.
+     * Возвращает true, если запуск отправлен.
      */
     public static boolean playDownloaded(String trackId) {
-        String id = cleanId(trackId);
+        final String id = cleanId(trackId);
         if (id.isEmpty()) return false;
+        boolean nativeStarted = false;
+        try {
+            nativeStarted = playNativeDownloaded(id);
+        } catch (Throwable t) {
+            Log.w(TAG, "playDownloaded: native failed: " + t);
+        }
+        if (nativeStarted) {
+            Log.i(TAG, "playDownloaded: native downloaded queue track=" + id);
+            return true;
+        }
         Context ctx = null;
         try {
             ctx = IslandPatch.getAppContext();
         } catch (Throwable ignored) {
         }
         if (ctx == null) {
-            Log.w(TAG, "playDownloaded: no context for track=" + id);
+            Log.w(TAG, "playDownloaded: no context for fallback track=" + id);
             return false;
         }
         String url = TRACK_DEEPLINK + id;
@@ -163,6 +177,94 @@ public final class IslandDownloads {
             Log.w(TAG, "playDownloaded: implicit failed: " + t2);
             return false;
         }
+    }
+
+    /**
+     * Нативный запуск очереди скачанных треков через playback control Яндекса.
+     * Список для очереди — все реально скачанные треки (позиция = индекс выбранного).
+     */
+    private static boolean playNativeDownloaded(String trackId) throws Exception {
+        Object twm = null;
+        try {
+            twm = IslandPatch.getSessionWrapper();
+        } catch (Throwable ignored) {
+        }
+        if (twm == null) {
+            Log.w(TAG, "native: session wrapper is null");
+            return false;
+        }
+        Object exm = getField(twm, "a");
+        Object qwm = getField(exm, "H");
+        Object q3n = getField(qwm, "b");
+        if (q3n == null) {
+            Log.w(TAG, "native: q3n is null");
+            return false;
+        }
+        Object scope = getField(q3n, "c");
+        if (scope == null) {
+            Log.w(TAG, "native: q3n.c (scope) is null");
+            return false;
+        }
+
+        List<Item> downloaded = listDownloaded();
+        List<String> ids = new ArrayList<String>();
+        int position = -1;
+        if (downloaded != null) {
+            for (int i = 0; i < downloaded.size() && ids.size() < MAX_ITEMS; i++) {
+                Item it = downloaded.get(i);
+                if (it == null) continue;
+                String tid = cleanId(it.trackId);
+                if (tid.isEmpty()) continue;
+                if (tid.equals(trackId) && position < 0) position = ids.size();
+                ids.add(tid);
+            }
+        }
+        if (position < 0) {
+            // Трек не нашёлся в кэше списка (например, только что докачан) — очередь из одного.
+            ids.clear();
+            ids.add(trackId);
+            position = 0;
+        }
+
+        ClassLoader cl = IslandDownloads.class.getClassLoader();
+        if (cl == null) cl = ClassLoader.getSystemClassLoader();
+        Class<?> trackCls = Class.forName("ru.yandex.music.data.audio.Track", true, cl);
+        Class<?> wr40Cls = Class.forName("wr40", true, cl);
+        Method makeTrack = wr40Cls.getMethod("e", int.class, String.class);
+        List<Object> tracks = new ArrayList<Object>(ids.size());
+        for (int i = 0; i < ids.size(); i++) {
+            Object track = makeTrack.invoke(null, Integer.valueOf(0), ids.get(i));
+            if (track == null || !trackCls.isInstance(track)) {
+                Log.w(TAG, "native: wr40.e returned no Track for " + ids.get(i));
+                return false;
+            }
+            tracks.add(track);
+        }
+
+        // lr0 = TrackQueueAndroidAutoMediaId(position, List<Track>, isDownloaded=true)
+        Object lr0 = Class.forName("lr0", true, cl)
+                .getConstructor(int.class, List.class, boolean.class)
+                .newInstance(Integer.valueOf(position), tracks, Boolean.TRUE);
+
+        Object ezj = Class.forName("ezj", true, cl)
+                .getConstructor(Object.class, Object.class,
+                        Class.forName("kotlin.coroutines.Continuation", false, cl), byte.class)
+                .newInstance(q3n, lr0, null, Byte.valueOf((byte) 7));
+
+        Method launch = Class.forName("vca0", true, cl).getMethod("w",
+                Class.forName("f09", false, cl),
+                Class.forName("kotlin.coroutines.CoroutineContext", false, cl),
+                Class.forName("j09", false, cl),
+                Class.forName("kotlin.jvm.functions.Function2", false, cl),
+                int.class);
+        launch.invoke(null, scope, null, null, ezj, Integer.valueOf(3));
+        Log.i(TAG, "native: dispatched downloaded queue position=" + position + " size=" + ids.size());
+        return true;
+    }
+
+    private static Object getField(Object target, String name) throws Exception {
+        if (target == null) return null;
+        return target.getClass().getField(name).get(target);
     }
 
     // ====================================================================== database

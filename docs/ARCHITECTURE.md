@@ -74,9 +74,10 @@
     `ezj(q3n, kr0, null, 7)` → `vca0.w(q3n.c, ...)`), затем ожидание появления `trackId` в
     таймлайне и seek/play;
   - `island:playlist:<owner>:<kind>` → запуск очереди плейлиста тем же путём;
-  - `island:dl:<trackId>` из Download list → `IslandDownloads.playDownloaded(trackId)` (deeplink
-    `https://music.yandex.ru/track/<id>` через `UrlActivity`, приложение играет из офлайн-кэша);
-    если запуск не удался — fallback `IslandBrowse.launchTrack`;
+  - `island:dl:<trackId>` из Download list → `IslandDownloads.playDownloaded(trackId)`: нативный
+    запуск очереди скачанных треков через playback control (`lr0(position, List<Track>, true)` →
+    `ezj(q3n, lr0, null, 7)` → `vca0.w(q3n.c, ...)`, `Track` через `wr40.e(0, id)`); при неудаче —
+    deeplink `https://music.yandex.ru/track/<id>` через `UrlActivity` (`launchTrack`);
   - deeplink `https://music.yandex.ru/track/<id>` через `UrlActivity` (`ytrack:`/`island:track:`
     без контекста) остался только резервным fallback (в фоне Android 17 может блокироваться BAL).
 
@@ -127,9 +128,12 @@ session-команд у контроллера ещё до вызова колб
   скачанные треки из локальной базы Яндекс Музыки (`tracks_cache_mirror.is_permanent = 1`)
   через helper `IslandDownloads`; элементы списка — `island:dl:<trackId>`.
 - `IslandDownloads` читает локальную БД приложения (`ymusic.sqlite_<account>`, `tracks_cache_mirror`
-  + `track_view`/`track`/`artist_track`/`album_track`/`album`/`playlist_track`) без сети, кэширует
-  список на 5 с и запускает трек через deeplink `UrlActivity` (`IslandBrowse.launchTrack` —
-  резервный fallback).
+  + `track_view`/`track`/`artist_track`/`album_track`/`album`/`playlist_track`) без сети и кэширует
+  список на 5 с.
+- Запуск скачанного трека — нативный: `playDownloaded` строит очередь из всех скачанных треков
+  (`wr40.e(0, id)` → `ru.yandex.music.data.audio.Track`, `lr0(position, tracks, true)` →
+  `ezj(q3n, lr0, null, 7)` → `vca0.w`), без Activity и BAL; резервный fallback — deeplink
+  `UrlActivity` (`IslandBrowse.launchTrack`).
 - Настроек мода, выбора плейлиста, «Моей волны» и UI-хука `e4f` нет.
 
 ## 4. Сборка APK
