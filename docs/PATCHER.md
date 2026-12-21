@@ -124,9 +124,8 @@ node patcher/build.mjs --input <apk> --output <apk> --config <config.json>
    - repeat: `smali/zom.smali` (команда 15 `COMMAND_SET_REPEAT_MODE` всегда в `yom.e`),
      `smali_classes2/t2n.smali` (`n(String, Bundle)` → `IslandPatch.onVivoCustomAction` —
      перехват `vivomusicmix.media.action.PLAY_MODE` до фильтра session-команд);
-   - UI настроек/About: `smali/e4f.smali` (`onStart()V` → `IslandSettingsUi.onFragmentStart`);
-   - helper-исходники: `IslandSettings`, `IslandSettingsUi`, `IslandWave` (выбор плейлиста и
-     «Моя волна» для Download list, баннер в «О приложении»).
+   - helper-исходники: `IslandDownloads` (реально скачанные треки из локальной БД для
+     Download list).
    - browse: `exm.H/J` → `onGetChildren/onSubscribe`, `qwm.b/e/c` →
      `onGetLibraryRoot/onGetItem/onAddMediaItems`; трамплины увеличивают `.locals` на 1 и
      используют освобождённый регистр `vN`;

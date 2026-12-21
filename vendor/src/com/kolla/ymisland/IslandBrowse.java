@@ -74,19 +74,18 @@ public final class IslandBrowse {
     public static final String PLAYLIST_PREFIX = "island:playlist:";
     /** Трек из API: island:track:<trackId>. */
     public static final String TRACK_PREFIX = "island:track:";
-    /** Псевдо-трек «Моя волна» в Download list: запускает волну через IslandWave. */
-    public static final String WAVE_ID = "island:wave";
+    /** Скачанный трек из Download list: island:dl:<trackId>. */
+    public static final String DL_PREFIX = "island:dl:";
     /** Совместимость с префиксом bridge-версии. */
     private static final String BRIDGE_TRACK_PREFIX = "ytrack:";
 
     private static final String TITLE_CURRENT = "Сейчас играет";
     private static final String TITLE_FAVORITE = "Мне нравится";
     private static final String TITLE_LOCAL = "Локальное";
+    private static final String SUBTITLE_LOCAL = "Скачанные треки";
     private static final String TITLE_PLAYLISTS = "Плейлисты";
     private static final String TITLE_PLAYLIST_FALLBACK = "Плейлист";
     private static final String TITLE_TRACK_FALLBACK = "Аудиозапись";
-    private static final String TITLE_WAVE = "Моя волна";
-    private static final String SUBTITLE_WAVE = "Запустить Мою волну";
 
     // ------------------------------------------------------------------ extras / metadata keys
 
@@ -108,14 +107,18 @@ public final class IslandBrowse {
     private static final String API = "https://api.music.yandex.net";
     private static final String YM_CLIENT = "YandexMusicAndroid/24026621";
     private static final String UA = "YandexMusicAndroid/24026621 (OriginIslandDirect)";
-    private static final int CONNECT_TIMEOUT_MS = 1800;
-    private static final int READ_TIMEOUT_MS = 2800;
+    private static final int CONNECT_TIMEOUT_MS = 4000;
+    private static final int READ_TIMEOUT_MS = 9000;
+    private static final int LIKED_CONNECT_TIMEOUT_MS = 4000;
+    private static final int LIKED_READ_TIMEOUT_MS = 10000;
 
     private static final long TTL_UID_MS = 30L * 60_000L;
     private static final long TTL_LIKED_MS = 30_000L;
+    private static final long TTL_LIKED_EMPTY_MS = 4000L;
+    private static final long TOKEN_WAIT_MS = 6000L;
     private static final long TTL_PLAYLISTS_MS = 60_000L;
     private static final long TTL_PLAYLIST_TRACKS_MS = 60_000L;
-    private static final long TTL_LOCAL_LIST_MS = 30_000L;
+    private static final long TTL_DOWNLOADS_MS = 10_000L;
     private static final long TTL_NEGATIVE_MS = 10_000L;
 
     private static final int MAX_CHILDREN = 500;
@@ -186,6 +189,20 @@ public final class IslandBrowse {
         }
     });
 
+    /** Отдельный поток для «Мне нравится»: ожидание токена/сеть не блокируют остальные списки. */
+    private static final ExecutorService LIKED_EXECUTOR = Executors.newSingleThreadExecutor(new ThreadFactory() {
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "YandexIslandLikes");
+            t.setDaemon(true);
+            return t;
+        }
+    });
+
+    private static final Object LIKED_LOCK = new Object();
+    private static volatile List<Object> lastLikedItems;
+    private static volatile boolean likedPrefetchRunning;
+
     private static volatile Object rootZvmCache;
 
     private IslandBrowse() {
@@ -198,6 +215,9 @@ public final class IslandBrowse {
             TRACKS.clear();
             PLAYLIST_META.clear();
             TRACK_CONTEXT.clear();
+            synchronized (LIKED_LOCK) {
+                lastLikedItems = null;
+            }
             rootZvmCache = null;
         } catch (Throwable ignored) {
         }
@@ -225,6 +245,7 @@ public final class IslandBrowse {
             }
             Object wkk = itemWkk(z, swmSafe);
             logI("onGetLibraryRoot: itemWkk=" + (wkk == null ? "null" : wkk.getClass().getName()));
+            prefetchLikedIfPossible();
             return wkk;
         } catch (Throwable t) {
             logError("onGetLibraryRoot", t);
@@ -249,7 +270,7 @@ public final class IslandBrowse {
             } else if (FAVORITE_LIST_ID.equals(mediaId)) {
                 z = folderZvm(FAVORITE_LIST_ID, TITLE_FAVORITE, "Лайкнутые треки", null, null);
             } else if (LOCAL_LIST_ID.equals(mediaId)) {
-                z = folderZvm(LOCAL_LIST_ID, TITLE_LOCAL, "Скачанное и недавнее", null, null);
+                z = folderZvm(LOCAL_LIST_ID, TITLE_LOCAL, SUBTITLE_LOCAL, null, null);
             } else if (PLAYLISTS_ID.equals(mediaId)) {
                 z = folderZvm(PLAYLISTS_ID, TITLE_PLAYLISTS, "Плейлисты Яндекс Музыки", null, null);
             } else if (mediaId.startsWith(PLAYLIST_PREFIX)) {
@@ -259,8 +280,16 @@ public final class IslandBrowse {
                 String title = p != null && !p.title.isEmpty() ? p.title : TITLE_PLAYLIST_FALLBACK;
                 String sub = p != null && p.trackCount > 0 ? (p.trackCount + " трек(ов)") : TITLE_PLAYLIST_FALLBACK;
                 z = folderZvm(mediaId, title, sub, p != null ? p.coverUrl : null, null);
-            } else if (WAVE_ID.equals(mediaId)) {
-                z = waveZvm();
+            } else if (mediaId.startsWith(DL_PREFIX)) {
+                String id = cleanTrackId(mediaId.substring(DL_PREFIX.length()));
+                if (id.isEmpty()) return null;
+                TrackInfo t = TRACKS.get(id);
+                if (t == null) {
+                    t = new TrackInfo();
+                    t.id = id;
+                    t.title = TITLE_TRACK_FALLBACK;
+                }
+                z = trackZvmWithId(DL_PREFIX + id, t, t.liked);
             } else if (mediaId.startsWith(TRACK_PREFIX)) {
                 String id = cleanTrackId(mediaId.substring(TRACK_PREFIX.length()));
                 if (id.isEmpty()) return null;
@@ -305,44 +334,17 @@ public final class IslandBrowse {
                 return childrenResult(buildQueueItems(), swmSafe);
             }
             if (FAVORITE_LIST_ID.equals(parentId)) {
-                final String token = patchToken();
-                if (token.isEmpty()) return childrenResult(Collections.emptyList(), swmSafe);
-                return cachedChildren("liked:" + tokenKey(token), TTL_LIKED_MS, new Loader() {
-                    @Override
-                    public List<Object> load() {
-                        return loadLikedZvm(token);
-                    }
-                }, swmSafe);
+                return likedChildren(swmSafe);
             }
             if (LOCAL_LIST_ID.equals(parentId)) {
-                // Download list: включена «Моя волна» → один playable-элемент; иначе выбранный
-                // плейлист (с общим кэшем по ref "owner:kind"); иначе — пустой список.
-                boolean waveEnabled = false;
-                try {
-                    waveEnabled = IslandSettings.isWaveEnabled();
-                } catch (Throwable ignored) {
-                }
-                if (waveEnabled) {
-                    Object wave = waveZvm();
-                    if (wave == null) return childrenResult(Collections.emptyList(), swmSafe);
-                    return childrenResult(Collections.singletonList(wave), swmSafe);
-                }
-                String ref = "";
-                try {
-                    ref = IslandSettings.getPlaylistRef();
-                } catch (Throwable ignored) {
-                }
-                final String[] ok = parsePlaylistRef(ref);
-                if (ok == null) return childrenResult(Collections.emptyList(), swmSafe);
-                final String token = patchToken();
-                if (token.isEmpty()) return childrenResult(Collections.emptyList(), swmSafe);
-                return cachedChildren("playlist:" + ok[0] + ":" + ok[1] + ":" + tokenKey(token),
-                        TTL_LOCAL_LIST_MS, new Loader() {
-                            @Override
-                            public List<Object> load() {
-                                return loadPlaylistTracksZvm(token, ok[0], ok[1]);
-                            }
-                        }, swmSafe);
+                // Download list: только реально скачанные треки (IslandDownloads, is_permanent=1).
+                // Без сети; чтение локальной БД — в фоне через cachedChildren, ключ не зависит от настроек.
+                return cachedChildren("downloads", TTL_DOWNLOADS_MS, new Loader() {
+                    @Override
+                    public List<Object> load() {
+                        return loadDownloadsZvm();
+                    }
+                }, swmSafe);
             }
             if (PLAYLISTS_ID.equals(parentId)) {
                 final String token = patchToken();
@@ -386,13 +388,16 @@ public final class IslandBrowse {
             boolean ours = ROOT_ID.equals(parentId) || CURRENT_LIST_ID.equals(parentId)
                     || FAVORITE_LIST_ID.equals(parentId) || LOCAL_LIST_ID.equals(parentId)
                     || PLAYLISTS_ID.equals(parentId) || parentId.startsWith(PLAYLIST_PREFIX)
-                    || WAVE_ID.equals(parentId) || parentId.startsWith(TRACK_PREFIX)
+                    || parentId.startsWith(DL_PREFIX) || parentId.startsWith(TRACK_PREFIX)
                     || (vivo && (MEDIA_BROWSER_ROOT_ID.equals(parentId) || MEDIA_SUGGESTED_ROOT_ID.equals(parentId)));
             if (!ours) return null;
             noteCaller("onSubscribe", pkg, vivo);
             Object swmSafe = swm != null ? swm : newSwm();
             Object wkk = voidWkk(swmSafe);
             if (wkk == null) return null;
+            if (FAVORITE_LIST_ID.equals(parentId)) {
+                prefetchLikedIfPossible();
+            }
             return ldaC(wkk);
         } catch (Throwable t) {
             logError("onSubscribe", t);
@@ -418,26 +423,44 @@ public final class IslandBrowse {
             noteCaller("onAddMediaItems", pkg, vivo);
             final Object w = twm != null ? twm : session();
 
-            if (WAVE_ID.equals(mediaId)) {
-                // «Моя волна» из Download list: запускаем волну и НЕ проваливаемся в launchTrack.
-                Context ctx = obtainContext(w);
-                if (ctx == null) {
-                    try {
-                        ctx = IslandPatch.getAppContext();
-                    } catch (Throwable ignored) {
-                    }
+            if (mediaId.startsWith(DL_PREFIX)) {
+                // Download list: нативный запуск скачанного трека через IslandDownloads;
+                // если он вернул false — deeplink-fallback (UrlActivity). Не проваливаемся
+                // в ветки TRACK_PREFIX/vivo. Всё в EXECUTOR, чтобы не блокировать колбэк.
+                final String dlTrackId = cleanTrackId(mediaId.substring(DL_PREFIX.length()));
+                if (dlTrackId.isEmpty()) {
+                    logW("onAddMediaItems: empty downloaded trackId mediaId=" + mediaId);
+                    return ldaC(new ArrayList<Object>());
                 }
-                boolean started = false;
-                if (ctx != null) {
-                    try {
-                        started = IslandWave.launchMyWave(ctx);
-                    } catch (Throwable t) {
-                        logError("onAddMediaItems/wave", t);
+                EXECUTOR.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            boolean started = false;
+                            try {
+                                started = IslandDownloads.playDownloaded(dlTrackId);
+                            } catch (Throwable t) {
+                                logError("onAddMediaItems/playDownloaded", t);
+                            }
+                            if (started) {
+                                logI("onAddMediaItems: downloaded track started=" + dlTrackId);
+                                return;
+                            }
+                            // Fallback: deeplink в UrlActivity (obtainContext сначала пробует
+                            // IslandPatch.getAppContext через рефлексию, затем twm.a.f).
+                            Context ctx = obtainContext(w);
+                            if (ctx != null) {
+                                boolean launched = launchTrack(ctx, dlTrackId);
+                                logI("onAddMediaItems: playDownloaded=false, deeplink fallback track="
+                                        + dlTrackId + " launched=" + launched);
+                            } else {
+                                logW("onAddMediaItems: downloaded track=" + dlTrackId + " not started — no context");
+                            }
+                        } catch (Throwable t) {
+                            logError("onAddMediaItems/dl", t);
+                        }
                     }
-                } else {
-                    logW("onAddMediaItems: wave skipped — no context");
-                }
-                logI("onAddMediaItems: island:wave started=" + started);
+                });
                 return ldaC(new ArrayList<Object>());
             }
             if (mediaId.startsWith(TRACK_PREFIX)) {
@@ -544,6 +567,141 @@ public final class IslandBrowse {
         List<Object> load();
     }
 
+    /**
+     * Надёжная отдача «Мне нравится»:
+     * - если есть свежий кэш — отдаём сразу;
+     * - если кэш истёк, но есть прошлый успешный список — отдаём его (stale-while-error)
+     *   и обновляем в фоне;
+     * - иначе запускаем асинхронную загрузку в отдельном LIKED_EXECUTOR (с ожиданием токена).
+     * Ошибки сети/API не кэшируются как пустой список.
+     */
+    private static Object likedChildren(final Object swm) {
+        final String token = patchToken();
+        final String key = token.isEmpty() ? "" : "liked:" + tokenKey(token);
+        if (!key.isEmpty()) {
+            Object cached = cacheGet(key);
+            if (cached instanceof List) {
+                List<?> cachedList = (List<?>) cached;
+                if (!cachedList.isEmpty()) return childrenResult(cachedList, swm);
+                // Пустой список кэшируется только на TTL_LIKED_EMPTY_MS; отдаём его.
+                return childrenResult(cachedList, swm);
+            }
+            final List<Object> stale = lastLikedItems;
+            if (stale != null && !stale.isEmpty()) {
+                prefetchLikedIfPossible();
+                return childrenResult(stale, swm);
+            }
+        }
+        final Object future;
+        try {
+            future = newA100();
+        } catch (Throwable t) {
+            logError("likedChildren/newA100", t);
+            return childrenResult(Collections.emptyList(), swm);
+        }
+        try {
+            LIKED_EXECUTOR.execute(new Runnable() {
+                @Override
+                public void run() {
+                    List<Object> items = loadLikedWithWait(token, key);
+                    if (items == null) {
+                        List<Object> st = lastLikedItems;
+                        items = st != null ? st : new ArrayList<Object>();
+                    }
+                    completeA100(future, items, swm);
+                }
+            });
+        } catch (Throwable t) {
+            logError("likedChildren/execute", t);
+            completeA100(future, Collections.emptyList(), swm);
+        }
+        return future;
+    }
+
+    /** Ждём токен (если ещё не перехвачен), затем грузим лайкнутые треки; null — ошибка. */
+    private static List<Object> loadLikedWithWait(String initialToken, String key) {
+        String token = initialToken == null ? "" : initialToken;
+        String cacheKey = key == null ? "" : key;
+        if (token.isEmpty()) {
+            long deadline = SystemClock.elapsedRealtime() + TOKEN_WAIT_MS;
+            while (token.isEmpty() && SystemClock.elapsedRealtime() < deadline) {
+                try {
+                    Thread.sleep(150L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return null;
+                }
+                token = patchToken();
+            }
+            if (token.isEmpty()) {
+                logI("liked: token not captured yet, skip without negative cache");
+                return null;
+            }
+            cacheKey = "liked:" + tokenKey(token);
+            Object cached = cacheGet(cacheKey);
+            if (cached instanceof List && !((List<?>) cached).isEmpty()) {
+                return asObjectList((List<?>) cached);
+            }
+        }
+        try {
+            List<Object> items = loadLikedZvm(token);
+            if (items == null) {
+                logW("liked: load failed (network/API), keep stale=" + (lastLikedItems != null));
+                return null;
+            }
+            if (!items.isEmpty()) {
+                synchronized (LIKED_LOCK) {
+                    lastLikedItems = items;
+                }
+                cachePut(cacheKey, items, TTL_LIKED_MS);
+                logI("liked: loaded items=" + items.size());
+            } else {
+                cachePut(cacheKey, items, TTL_LIKED_EMPTY_MS);
+                logI("liked: empty response cached briefly");
+            }
+            return items;
+        } catch (Throwable t) {
+            logError("loadLikedWithWait", t);
+            return null;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Object> asObjectList(List<?> list) {
+        return (List<Object>) list;
+    }
+
+    /** Фоновый прогрев «Мне нравится» (вызывается из onSubscribe/onGetLibraryRoot/при stale-кэше). */
+    private static void prefetchLikedIfPossible() {
+        if (likedPrefetchRunning) return;
+        String token = patchToken();
+        String key = token.isEmpty() ? "" : "liked:" + tokenKey(token);
+        if (!key.isEmpty()) {
+            Object cached = cacheGet(key);
+            if (cached instanceof List && !((List<?>) cached).isEmpty()) return;
+        }
+        likedPrefetchRunning = true;
+        try {
+            LIKED_EXECUTOR.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        String t = patchToken();
+                        String k = t.isEmpty() ? "" : "liked:" + tokenKey(t);
+                        loadLikedWithWait(t, k);
+                    } catch (Throwable t) {
+                        logError("prefetchLiked", t);
+                    } finally {
+                        likedPrefetchRunning = false;
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            likedPrefetchRunning = false;
+            logError("prefetchLiked/execute", t);
+        }
+    }
+
     private static List<Object> loadLikedZvm(String token) {
         List<TrackInfo> tracks = fetchLikedTracks(token);
         if (tracks == null) return null;
@@ -588,6 +746,43 @@ public final class IslandBrowse {
             rememberTrack(t);
             rememberTrackContext(t.id, owner, kind);
             Object z = trackZvm(t, false);
+            if (z != null) out.add(z);
+        }
+        return out;
+    }
+
+    /** Download list: реально скачанные треки из IslandDownloads (без сети; вызывается в executor-е). */
+    private static List<Object> loadDownloadsZvm() {
+        List<IslandDownloads.Item> items;
+        try {
+            items = IslandDownloads.listDownloaded();
+        } catch (Throwable t) {
+            logError("loadDownloadsZvm/listDownloaded", t);
+            return null;
+        }
+        if (items == null) return null;
+        List<Object> out = new ArrayList<Object>();
+        Set<String> seen = new HashSet<String>();
+        for (int i = 0; i < items.size() && out.size() < MAX_CHILDREN; i++) {
+            IslandDownloads.Item dl;
+            try {
+                dl = items.get(i);
+            } catch (Throwable t) {
+                continue;
+            }
+            if (dl == null) continue;
+            String id = cleanTrackId(dl.trackId);
+            if (id.isEmpty() || !seen.add(id)) continue;
+            TrackInfo t = new TrackInfo();
+            t.id = id;
+            t.title = dl.title == null || dl.title.trim().isEmpty() ? TITLE_TRACK_FALLBACK : dl.title.trim();
+            t.artist = dl.artist == null ? "" : dl.artist;
+            t.album = dl.album == null ? "" : dl.album;
+            t.coverUrl = normalizeCover(dl.coverUrl);
+            t.durationMs = dl.durationMs > 0 ? dl.durationMs : 0L;
+            t.liked = dl.liked;
+            rememberTrack(t);
+            Object z = trackZvmWithId(DL_PREFIX + id, t, t.liked);
             if (z != null) out.add(z);
         }
         return out;
@@ -641,7 +836,7 @@ public final class IslandBrowse {
         List<Object> out = new ArrayList<Object>();
         addIfNotNull(out, folderZvm(CURRENT_LIST_ID, TITLE_CURRENT, "Очередь Яндекс Музыки", null, null));
         addIfNotNull(out, folderZvm(FAVORITE_LIST_ID, TITLE_FAVORITE, "Лайкнутые треки", null, null));
-        addIfNotNull(out, folderZvm(LOCAL_LIST_ID, TITLE_LOCAL, "Скачанное и недавнее", null, null));
+        addIfNotNull(out, folderZvm(LOCAL_LIST_ID, TITLE_LOCAL, SUBTITLE_LOCAL, null, null));
         addIfNotNull(out, folderZvm(PLAYLISTS_ID, TITLE_PLAYLISTS, "Плейлисты Яндекс Музыки", null, null));
         return out;
     }
@@ -708,14 +903,7 @@ public final class IslandBrowse {
         return trackZvmWithId(TRACK_PREFIX + t.id, t, favorite);
     }
 
-    /** «Моя волна» в Download list: playable-элемент (как трек) с mediaId island:wave. */
-    private static Object waveZvm() {
-        TrackInfo t = new TrackInfo();
-        t.title = TITLE_WAVE;
-        t.artist = SUBTITLE_WAVE;
-        return trackZvmWithId(WAVE_ID, t, false);
-    }
-
+    /** Playable-трек с заданным mediaId (island:track:<id> или island:dl:<id>), HeartRating. */
     private static Object trackZvmWithId(String mediaId, TrackInfo t, boolean favorite) {
         if (mediaId == null || mediaId.isEmpty() || t == null) return null;
         try {
@@ -1156,13 +1344,17 @@ public final class IslandBrowse {
     // ============================================================================================
 
     private static String httpGet(String path, String token) {
+        return httpGet(path, token, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+    }
+
+    private static String httpGet(String path, String token, int connectMs, int readMs) {
         HttpURLConnection c = null;
         try {
             String url = path.startsWith("http") ? path : API + path;
             c = (HttpURLConnection) new URL(url).openConnection();
             c.setRequestMethod("GET");
-            c.setConnectTimeout(CONNECT_TIMEOUT_MS);
-            c.setReadTimeout(READ_TIMEOUT_MS);
+            c.setConnectTimeout(connectMs);
+            c.setReadTimeout(readMs);
             c.setInstanceFollowRedirects(true);
             c.setUseCaches(false);
             c.setRequestProperty("Accept", "application/json, text/plain, */*");
@@ -1200,7 +1392,7 @@ public final class IslandBrowse {
         }
     }
 
-    /** uid: helper.getUid() → кэш → /account/status → /account/about. */
+    /** uid: helper.getUid() → waitForUid → кэш → /account/status → /account/about. */
     private static String resolveUid(String token) {
         if (token == null || token.isEmpty()) return "";
         String key = "uid:" + tokenKey(token);
@@ -1212,11 +1404,19 @@ public final class IslandBrowse {
             }
         } catch (Throwable ignored) {
         }
+        try {
+            String wu = patchWaitUid(2000L);
+            if (wu != null && wu.matches("\\d+")) {
+                cachePut(key, wu, TTL_UID_MS);
+                return wu;
+            }
+        } catch (Throwable ignored) {
+        }
         Object cached = cacheGet(key);
         if (cached instanceof String && !((String) cached).isEmpty()) return (String) cached;
 
         String uid = "";
-        JSONObject o = parseObj(httpGet("/account/status", token));
+        JSONObject o = parseObj(httpGet("/account/status", token, LIKED_CONNECT_TIMEOUT_MS, LIKED_READ_TIMEOUT_MS));
         if (o != null) {
             JSONObject result = o.optJSONObject("result");
             JSONObject account = result != null ? result.optJSONObject("account") : null;
@@ -1224,7 +1424,7 @@ public final class IslandBrowse {
             if (uid.isEmpty()) uid = firstDigits(optStr(result, "uid"));
         }
         if (uid.isEmpty()) {
-            JSONObject about = parseObj(httpGet("/account/about", token));
+            JSONObject about = parseObj(httpGet("/account/about", token, LIKED_CONNECT_TIMEOUT_MS, LIKED_READ_TIMEOUT_MS));
             if (about != null) {
                 JSONObject result = about.optJSONObject("result");
                 uid = firstDigits(optStr(result, "uid"));
@@ -1245,20 +1445,48 @@ public final class IslandBrowse {
     private static List<TrackInfo> fetchLikedTracks(String token) {
         try {
             String uid = resolveUid(token);
-            if (uid.isEmpty()) return null;
-            List<TrackInfo> out = parseLikedBody(
-                    httpGet("/users/" + uid + "/playlists/3?rich-tracks=true", token), true);
+            if (uid.isEmpty()) {
+                logW("liked: uid is empty, cannot load favorites");
+                return null;
+            }
+            String body1 = httpGetWithRetry("/users/" + uid + "/playlists/3?rich-tracks=true", token,
+                    LIKED_CONNECT_TIMEOUT_MS, LIKED_READ_TIMEOUT_MS, 2);
+            List<TrackInfo> out = parseLikedBody(body1, true);
             if (out != null && !out.isEmpty()) return out;
-            String body = httpGet("/users/" + uid + "/likes/tracks", token);
-            if (body == null) body = httpGet("/users/" + uid + "/likes/tracks?rich-tracks=true", token);
-            List<TrackInfo> alt = parseLikedBody(body, true);
+            String body2 = httpGetWithRetry("/users/" + uid + "/likes/tracks", token,
+                    LIKED_CONNECT_TIMEOUT_MS, LIKED_READ_TIMEOUT_MS, 1);
+            List<TrackInfo> alt = parseLikedBody(body2, true);
             if (alt != null && !alt.isEmpty()) return alt;
+            if (alt == null) {
+                String body3 = httpGetWithRetry("/users/" + uid + "/likes/tracks?rich-tracks=true", token,
+                        LIKED_CONNECT_TIMEOUT_MS, LIKED_READ_TIMEOUT_MS, 1);
+                alt = parseLikedBody(body3, true);
+                if (alt != null && !alt.isEmpty()) return alt;
+            }
             if (out != null) return out;
             return alt;
         } catch (Throwable t) {
             logError("fetchLikedTracks", t);
             return null;
         }
+    }
+
+    private static String httpGetWithRetry(String path, String token, int connectMs, int readMs, int attempts) {
+        String res = null;
+        int n = attempts < 1 ? 1 : attempts;
+        for (int i = 0; i < n; i++) {
+            res = httpGet(path, token, connectMs, readMs);
+            if (res != null) return res;
+            if (i + 1 < n) {
+                try {
+                    Thread.sleep(350L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        return res;
     }
 
     /** Плейлисты: GET /users/{uid}/playlists?rich-tracks=false&withLikesCount=true, fallback /playlists/list. */
@@ -1600,19 +1828,6 @@ public final class IslandBrowse {
         if (c <= 0 || c >= rest.length() - 1) return null;
         String owner = rest.substring(0, c);
         String kind = rest.substring(c + 1);
-        if (!PLAYLIST_OWNER.matcher(owner).matches()) return null;
-        if (!PLAYLIST_KIND.matcher(kind).matches()) return null;
-        return new String[]{owner, kind};
-    }
-
-    /** "owner:kind" из IslandSettings.getPlaylistRef() → [owner, kind] или null. */
-    static String[] parsePlaylistRef(String ref) {
-        if (ref == null) return null;
-        String s = ref.trim();
-        int c = s.indexOf(':');
-        if (c <= 0 || c >= s.length() - 1) return null;
-        String owner = s.substring(0, c);
-        String kind = s.substring(c + 1);
         if (!PLAYLIST_OWNER.matcher(owner).matches()) return null;
         if (!PLAYLIST_KIND.matcher(kind).matches()) return null;
         return new String[]{owner, kind};
@@ -2030,6 +2245,16 @@ public final class IslandBrowse {
     private static String patchUid() {
         Object o = patchCall("getUid");
         return o instanceof String ? (String) o : "";
+    }
+
+    private static String patchWaitUid(long timeoutMs) {
+        try {
+            Class<?> c = Class.forName("com.kolla.ymisland.IslandPatch", false, cl());
+            Object o = c.getMethod("waitForUid", long.class).invoke(null, Long.valueOf(timeoutMs));
+            return o instanceof String ? (String) o : "";
+        } catch (Throwable t) {
+            return "";
+        }
     }
 
     private static Context patchContext() {

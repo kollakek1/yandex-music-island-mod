@@ -58,8 +58,12 @@
   `vivomusicmix_local_list`, `yandex_island_playlists`.
 - `vivomusicmix_current_list` — текущая очередь плеера (`twm.f().W()`), fallback — текущий трек.
 - `vivomusicmix_favorite_list` — API `/users/{uid}/playlists/3?rich-tracks=true` (fallback
-  `/users/{uid}/likes/tracks`), `HeartRating(true)`.
-- `vivomusicmix_local_list` — пустой список.
+  `/users/{uid}/likes/tracks`), `HeartRating(true)`. Загрузка в отдельном `LIKED_EXECUTOR`:
+  ожидание токена до 6 с, увеличенные таймауты и повтор запроса, ошибки не кэшируются как
+  пустой список, последний успешный список отдаётся как stale-while-error, прогрев идёт по
+  `onSubscribe(FAVORITE_LIST_ID)` и `onGetLibraryRoot`.
+- `vivomusicmix_local_list` — реально скачанные треки из локальной БД
+  (`tracks_cache_mirror.is_permanent = 1`, элементы `island:dl:<trackId>`, см. §3.5).
 - `yandex_island_playlists` → папки `island:playlist:<owner>:<kind>` → треки
   `island:track:<trackId>`.
 - Клик по треку в списке (`onAddMediaItems`) обрабатывается нативно, без запуска activity:
@@ -70,6 +74,9 @@
     `ezj(q3n, kr0, null, 7)` → `vca0.w(q3n.c, ...)`), затем ожидание появления `trackId` в
     таймлайне и seek/play;
   - `island:playlist:<owner>:<kind>` → запуск очереди плейлиста тем же путём;
+  - `island:dl:<trackId>` из Download list → `IslandDownloads.playDownloaded(trackId)` (deeplink
+    `https://music.yandex.ru/track/<id>` через `UrlActivity`, приложение играет из офлайн-кэша);
+    если запуск не удался — fallback `IslandBrowse.launchTrack`;
   - deeplink `https://music.yandex.ru/track/<id>` через `UrlActivity` (`ytrack:`/`island:track:`
     без контекста) остался только резервным fallback (в фоне Android 17 может блокироваться BAL).
 
@@ -114,19 +121,16 @@ session-команд у контроллера ещё до вызова колб
 Патч заменяет проверки на безусловный переход (с маркерами `# island: skip ...`). В активной
 ветке `zwm.e` (`exm.I == null`) `onGetRoot` идёт через `rs2` case 4 → `exm.I` → `qwm.b`.
 
-### 3.5 Настройки, Download list и «О приложении»
+### 3.5 Download list (`vivomusicmix_local_list`)
 
-- `smali/e4f.smali` (`onStart()V`) → `IslandSettingsUi.onFragmentStart(this)` для всех
-  Compose-фрагментов; helper реагирует только на `b200` (настройки) и `h5` (About).
-- `IslandSettings` хранит выбор в `SharedPreferences` (`ym_island_mod_settings`):
-  `download_list_wave_enabled`, `download_list_playlist` (`owner:kind`), `..._title`.
-- `IslandBrowse.onGetChildren(LOCAL_LIST_ID)`: включена «Моя волна» → один playable-элемент
-  `island:wave`; иначе выбранный плейлист → `loadPlaylistTracksZvm` (с `TrackContext`, поэтому
-  тап по треку запускает очередь нативно, как в `Favorites list`); иначе пустой список.
-- `IslandBrowse.onAddMediaItems(island:wave)` → `IslandWave.launchMyWave(ctx)`: сначала нативный
-  запуск волны через playback control (`mr0(qhz(phz.a))` → `ezj(q3n, ..., 7)` → `vca0.w`), при
-  неудаче — deeplink `yandexmusic://play-vibe/last` через `UrlActivity` (может блокироваться BAL
-  в фоне).
+- `LOCAL_LIST_ID` (`vivomusicmix_local_list`) в `IslandBrowse.onGetChildren` отдаёт реально
+  скачанные треки из локальной базы Яндекс Музыки (`tracks_cache_mirror.is_permanent = 1`)
+  через helper `IslandDownloads`; элементы списка — `island:dl:<trackId>`.
+- `IslandDownloads` читает локальную БД приложения (`ymusic.sqlite_<account>`, `tracks_cache_mirror`
+  + `track_view`/`track`/`artist_track`/`album_track`/`album`/`playlist_track`) без сети, кэширует
+  список на 5 с и запускает трек через deeplink `UrlActivity` (`IslandBrowse.launchTrack` —
+  резервный fallback).
+- Настроек мода, выбора плейлиста, «Моей волны» и UI-хука `e4f` нет.
 
 ## 4. Сборка APK
 

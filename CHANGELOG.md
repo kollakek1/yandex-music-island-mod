@@ -7,16 +7,18 @@
 
 ### Добавлено
 
-- Настройки мода в экране настроек Яндекс Музыки: переключатель «Трек „Моя волна“ в Download
-  list» и выбор плейлиста для вкладки Download list (`IslandSettings`, `IslandSettingsUi`;
-  список плейлистов загружается из API Яндекса, хук `e4f.onStart`).
-- Вкладка `Download list` (`vivomusicmix_local_list`) в OriginPlayer: показывает трек «Моя
-  волна» (запускает волну через `IslandWave`) либо треки выбранного плейлиста (нативный запуск
-  очереди, как в `Favorites list`); если ничего не выбрано — пустой список.
-- В экране «О приложении» добавлен баннер «Сделано великим kollakek1».
+- Вкладка `Download list` (`vivomusicmix_local_list`) в OriginPlayer теперь показывает реально
+  скачанные треки из локальной базы Яндекс Музыки (`tracks_cache_mirror.is_permanent = 1`)
+  через `IslandDownloads`/`IslandBrowse`; настройки мода, выбор плейлиста, «Моя волна» и баннер
+  в «О приложении» удалены.
 
 ### Исправлено
 
+- `Favorites list` (`vivomusicmix_favorite_list`) теперь отображается надёжнее: загрузка идёт в
+  отдельном потоке с ожиданием перехвата OAuth-токена (до 6 с), увеличены таймауты запросов к
+  API (`playlists/3?rich-tracks=true`, fallback `likes/tracks`) и добавлен повтор при сбое,
+  ошибки сети больше не кэшируются как пустой список, используется последний успешный список
+  (stale-while-error) и фоновый прогрев по `onSubscribe`/`onGetLibraryRoot`.
 - Кнопка повтора (repeat) в OriginPlayer (`com.vivo.musicwidgetmix`): `IslandPatch` публикует
   `vivomusicmix.media.metadata.LOOP_MODE` в `MediaMetadata.extras` и обрабатывает кастомное
   действие `vivomusicmix.media.action.PLAY_MODE` (1 = Repeat all → `REPEAT_MODE_ALL`,
