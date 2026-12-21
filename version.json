@@ -2,9 +2,39 @@
   "upstreamVersionCode": 24026621,
   "upstreamVersionName": "2026.12.2 #177rur",
   "modVersionName": "2026.12.2 #177rur (Island apple)",
-  "sha256": "70de3d2e0750ddf69d7a89826d3d4d0ebf3ea06ffd1c5027cb5a52106edb16ba",
+  "sha256": "38dae053fcdc153b75d77b5d62b47ff10dd717beb57050130e508ebf333fdeb9",
   "size": 54338903,
+  "variants": [
+    {
+      "tag": "apple",
+      "modPackage": "com.apple.android.music",
+      "file": "YandexMusic-Island-apple-universal.apk",
+      "sha256": "38dae053fcdc153b75d77b5d62b47ff10dd717beb57050130e508ebf333fdeb9",
+      "size": 54338903
+    },
+    {
+      "tag": "spotify",
+      "modPackage": "com.spotify.music",
+      "file": "YandexMusic-Island-spotify-universal.apk",
+      "sha256": "1b65bac6070901b9174a669c9bf4eb9bd57308c04b4115b1af513d0f313a71b5",
+      "size": 54338903
+    },
+    {
+      "tag": "kuwo",
+      "modPackage": "cn.kuwo.player",
+      "file": "YandexMusic-Island-kuwo-universal.apk",
+      "sha256": "65e24820f5d016a135c3edfce5c64647f1768940c096e4b904d69c748d57c0de",
+      "size": 54338903
+    },
+    {
+      "tag": "luna",
+      "modPackage": "com.luna.music",
+      "file": "YandexMusic-Island-luna-universal.apk",
+      "sha256": "a4a9d70552853a98eb18e1fa9aab146b6cdbe88edf05f8635dc0437e74884b77",
+      "size": 54338903
+    }
+  ],
   "releaseTag": "v2026.12.2-177rur-24026621",
   "releaseUrl": "https://github.com/kollakek1/yandex-music-island-mod/releases/tag/v2026.12.2-177rur-24026621",
-  "updatedAt": "2026-12-21T06:09:12.007Z"
+  "updatedAt": "2026-12-21T07:31:39.786Z"
 }
